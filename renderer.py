@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
@@ -183,6 +183,41 @@ def write_settings(scratch):
     }))
 
 
+def archive_path(root, name):
+    path = PurePosixPath(name)
+    if path.is_absolute() or ".." in path.parts or "\\" in name:
+        raise ValueError(f"unsafe archive path: {name}")
+    return root.joinpath(*path.parts)
+
+
+def extract_archive(archive, root):
+    # Populate regular files before creating links, so extraction never writes through a symlink.
+    hardlinks, symlinks = [], []
+    for member in archive:
+        path = archive_path(root, member.name)
+        if member.isdir():
+            path.mkdir(parents=True, exist_ok=True)
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if member.isfile():
+            with archive.extractfile(member) as source, path.open("xb") as destination:
+                shutil.copyfileobj(source, destination)
+            path.chmod(0o755 if member.mode & 0o111 else 0o644)
+        elif member.islnk():
+            hardlinks.append((path, archive_path(root, member.linkname)))
+        elif member.issym() and not PurePosixPath(member.linkname).is_absolute():
+            symlinks.append((path, member.linkname))
+        else:
+            raise ValueError(f"unsupported archive entry: {member.name}")
+    for path, target in hardlinks:
+        os.link(target, path)
+    for path, target in symlinks:
+        path.symlink_to(target)
+    for path, _ in symlinks:
+        if not path.resolve().is_relative_to(root.resolve()):
+            raise ValueError(f"archive link escapes its tree: {path.name}")
+
+
 def editor_input(inputs, scratch):
     editor = inputs / "vscode"
     archive = inputs / "vscode.tar.gz"
@@ -190,7 +225,7 @@ def editor_input(inputs, scratch):
         unpacked = scratch / "editor"
         unpacked.mkdir()
         with tarfile.open(archive) as package:
-            package.extractall(unpacked, filter="data")
+            extract_archive(package, unpacked)
         roots = list(unpacked.iterdir())
         editor = roots[0] if len(roots) == 1 else unpacked
         archive.unlink()
@@ -207,7 +242,7 @@ def workspace_input(inputs, scratch):
     archive = inputs / "workspace.tar"
     if archive.exists():
         with tarfile.open(archive) as tree:
-            tree.extractall(workspace, filter="data")
+            extract_archive(tree, workspace)
         archive.unlink()
     return workspace
 
@@ -344,7 +379,7 @@ def main(operation):
         inputs = scratch / "input"
         inputs.mkdir()
         with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as payload:
-            payload.extractall(inputs, filter="data")
+            extract_archive(payload, inputs)
         if operation == "prepare-tool":
             prepare_tool(inputs / "artifacts")
         elif operation == "prepare-vsix":

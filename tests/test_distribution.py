@@ -23,7 +23,7 @@ class DistributionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="demo-distribution-")
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.out = self.root / "dist"
         result = self.package(VERSION, IMAGE, self.out)
         self.assertEqual(result.returncode, 0, result.stderr)
