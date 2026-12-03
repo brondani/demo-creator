@@ -13,5 +13,5 @@ description: Render a reviewed demo creator storyboard to a narrated WebM. Use w
    /path/to/demo-creator/demo render --script reviewed.json --out demo.webm
    ```
 
-   Do not modify or regenerate the approved script, or overwrite an existing output without consent. Rendering validates the script and uses it as supplied without a model call. It requires the prebuilt renderer image and rootless Podman; consult the demo creator README for setup. Do not use sudo, privileged containers, host displays, or bypass sandbox or approval restrictions. If validation or rendering fails, report the error and stop instead of changing the script or claiming success.
+   Do not modify or regenerate the approved script, or overwrite an existing output without consent. Rendering validates the script and uses it as supplied without a model call. Use Docker or Linux rootless Podman as described in the demo creator README. For a reviewed VSIX recording scenario, use `demo record` with the selected artifact and workspace instead. Report validation or rendering failures without changing the approved script.
 4. Report the output path only after the command succeeds. Describe the video as a source walkthrough, not a demonstration of runtime behavior.

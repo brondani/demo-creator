@@ -7,8 +7,8 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
+import tarfile
 import tempfile
-import wave
 import zipfile
 
 def cmd(args, **kw):
@@ -18,13 +18,7 @@ def cmd(args, **kw):
     return result
 
 
-def smoke_prepare(demo, root, vscode):
-    tool = root / "version-tool"
-    tool.write_text('#!/bin/sh\n[ "$1" = --version ] && printf "fixture-tool 1.2.3\\n"\n')
-    result = cmd([str(demo), "prepare", "--kind", "tool", "--source", str(tool)])
-    assert "Tool version check: fixture-tool 1.2.3" in result.stdout, result.stdout
-
-    vsix = root / "fixture.vsix"
+def fixture_vsix(vsix):
     with zipfile.ZipFile(vsix, "w") as archive:
         archive.writestr("[Content_Types].xml", """\
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -42,21 +36,67 @@ def smoke_prepare(demo, root, vscode):
         archive.writestr("extension/package.json", json.dumps({
             "publisher": "demotest", "name": "fixture", "version": "1.2.3",
             "engines": {"vscode": "^1.109.0"}, "main": "./main.js",
+            "contributes": {"commands": [{"command": "demotest.showGreeting", "title": "Show Greeting"}]},
         }))
-        archive.writestr("extension/main.js", "exports.activate = () => ({ready: true});\n")
-    result = cmd([str(demo), "prepare", "--vscode", str(vscode.resolve()), "--source", str(vsix)])
+        archive.writestr("extension/main.js", """
+const vscode = require('vscode');
+exports.activate = context => {
+    context.subscriptions.push(vscode.commands.registerCommand('demotest.showGreeting', async () => {
+        const choice = await vscode.window.showQuickPick(['Show the committed greeting']);
+        if (choice) {
+            const editor = vscode.window.activeTextEditor;
+            const greeting = editor.document.getText().trim();
+            void vscode.window.showInformationMessage('The demo fixture worked for ' + greeting + '.');
+        }
+    }));
+};
+""")
+
+
+def smoke_artifact(demo, root, repo, vscode):
+    tool = root / "version-tool"
+    tool.write_bytes(b'#!/bin/sh\n[ "$1" = --version ] && printf "fixture-tool 1.2.3\\n"\n')
+    result = cmd([str(demo), "prepare", "--kind", "tool", "--source", str(tool)])
+    assert "Tool version check: fixture-tool 1.2.3" in result.stdout, result.stdout
+
+    vsix = root / "fixture.vsix"
+    fixture_vsix(vsix)
+    args = ["--vscode", str(vscode.resolve()), "--source", str(vsix)] if vscode else ["--source", str(vsix)]
+    result = cmd([str(demo), "prepare", *args])
     assert "Activated demotest.fixture@1.2.3 in isolated VS Code " in result.stdout, result.stdout
-    print("PASS: standalone tool version checked and fixture VSIX activated in isolated VS Code")
+    storyboard = root / "record.json"
+    storyboard.write_text(json.dumps({"version": 1, "scenes": [{
+        "file": "greeting.txt", "command": "demotest.showGreeting",
+        "clicks": ["Show the committed greeting"],
+        "narration": "The extension reads the committed text and displays the greeting.",
+        "expected": "The demo fixture worked for the committed workspace.",
+    }]}))
+    (repo / "greeting.txt").write_text("THE LIVE CHECKOUT MUST NOT BE USED")
+    output = root / "record.webm"
+    cmd([str(demo), "record", *args, "--script", str(storyboard), "--workspace", ".",
+         "--out", str(output)], cwd=repo)
+    video = output.read_bytes()
+    assert video.startswith(b"\x1a\x45\xdf\xa3")
+    bad = json.loads(storyboard.read_text())
+    bad["scenes"][0]["expected"] = "A result that the extension never displays"
+    storyboard.write_text(json.dumps(bad))
+    rejected = subprocess.run([str(demo), "record", *args, "--script", str(storyboard), "--workspace", ".",
+                               "--out", str(output)], cwd=repo, capture_output=True, text=True)
+    assert rejected.returncode and "expected visible text" in rejected.stderr, rejected.stderr
+    assert output.read_bytes() == video, "failed recording replaced a successful video"
+    print("PASS: fixture VSIX activated, opened its Quick Pick and displayed a greeting from the committed workspace")
+    return output
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, default=Path(__file__).resolve().with_name("demo"))
     parser.add_argument("--plan-only", action="store_true", help="skip container and media checks")
-    parser.add_argument("--vscode", type=Path, help="also smoke-test artifact preparation using this VS Code build")
+    parser.add_argument("--vscode", type=Path, help="reuse this Linux x64 VS Code archive for artifact tests")
     args = parser.parse_args()
     demo = args.cli.resolve()
-    image = runpy.run_path(str(demo))["IMAGE"]
+    cli = runpy.run_path(str(demo))
+    image = cli["IMAGE"]
     with tempfile.TemporaryDirectory(prefix="demo-smoke-") as tmp:
         root = Path(tmp)
         repo = root / "fixture"
@@ -67,6 +107,7 @@ def main():
         source = repo / "hello.py"
         source.write_text("def greeting():\n    return 'hello'\n")
         (repo / "link.py").symlink_to("hello.py")
+        (repo / "greeting.txt").write_text("the committed workspace\n")
         cmd(["git", "-C", str(repo), "add", "-A"])
         cmd(["git", "-C", str(repo), "commit", "-qm", "initial"])
         source.write_text("def greeting():\n    return 'hello from the revised function'\n")
@@ -106,17 +147,17 @@ open(out,'w').write(json.dumps(data))
         assert pr_data["revision"]["kind"] == "pr"
         assert pr_data["revision"]["base"] == root_data["revision"]["head"]
         source.write_text("UNCOMMITTED LIVE CHECKOUT CONTENT\n")
-        isolated = root / "isolated"
-        isolated.mkdir()
+        isolated = root / "isolated.tar"
         previous = Path.cwd()
         try:
             os.chdir(repo)
-            runpy.run_path(str(demo))["export_tree"](data["revision"]["head"], isolated)
+            cli["export_tree"](data["revision"]["head"], isolated)
         finally:
             os.chdir(previous)
-        assert "revised function" in (isolated / "hello.py").read_text()
-        assert "UNCOMMITTED" not in (isolated / "hello.py").read_text()
-        assert (isolated / "link.py").is_symlink()
+        with tarfile.open(isolated) as archive:
+            content = archive.extractfile("hello.py").read()
+            assert b"revised function" in content and b"UNCOMMITTED" not in content
+            assert archive.getmember("link.py").issym()
         edited = ("The reviewer changed this exact spoken line for the smoke test. "
                   "This longer narration describes the revised greeting text, and the video must stay visible "
                   "until the final spoken word finishes.")
@@ -132,41 +173,37 @@ open(out,'w').write(json.dumps(data))
         print("PASS: plan produced a valid draft and stopped before rendering")
         if args.plan_only:
             return 0
-        preflight = subprocess.run([str(demo), "preflight"], cwd=repo, capture_output=True, text=True)
-        if preflight.returncode:
-            print("GUI smoke unavailable:", preflight.stderr.strip())
-            print("On a rootless Podman VM: podman build --pull=always -t localhost/demo-creator:1 -f Containerfile . && ./smoke.py")
-            return 2
-        if args.vscode:
-            smoke_prepare(demo, root, args.vscode)
+        engine = cli["container_engine"]()
         output = root / "demo.webm"
         cmd([str(demo), "render", "--script", str(draft), "--out", str(output)], cwd=repo)
-        # ffprobe/ffmpeg are available inside the image; mount the output read-only.
-        def media(*args, binary=False):
-            return subprocess.run(["podman", "run", "--rm", "--pull=never", "--network=none", "--userns=keep-id",
-                                   "--user", f"{os.getuid()}:{os.getgid()}", "--mount",
-                                   f"type=bind,src={output},dst=/video.webm,ro=true", image, *args],
-                                  check=True, capture_output=True, text=not binary)
-        info = json.loads(media("ffprobe", "-v", "error", "-show_streams", "-of", "json", "/video.webm").stdout)
-        codecs = {s["codec_type"]: s["codec_name"] for s in info["streams"]}
-        assert codecs.get("video") == "vp9" and codecs.get("audio") == "opus", codecs
-        pcm = media("ffmpeg", "-v", "error", "-i", "/video.webm", "-vn", "-f", "s16le", "-ac", "1", "-", binary=True).stdout
+        behavior = smoke_artifact(demo, root, repo, args.vscode)
+        # Analyze both videos inside the same image without mounting host paths.
+        container = [engine, "run", "--rm", "--pull=never", "--network=none", "--platform=linux/amd64"]
+        def media(*options, binary=False, video=output):
+            with video.open("rb") as source:
+                return subprocess.run([*container, "-i", image, *options], stdin=source,
+                                      check=True, capture_output=True, text=not binary)
+        for video in (output, behavior):
+            info = json.loads(media("ffprobe", "-v", "error", "-show_streams", "-of", "json", "-",
+                                    video=video).stdout)
+            codecs = {stream["codec_type"]: stream["codec_name"] for stream in info["streams"]}
+            assert codecs.get("video") == "vp9" and codecs.get("audio") == "opus", codecs
+        pcm = media("ffmpeg", "-v", "error", "-i", "-", "-vn", "-f", "s16le", "-ac", "1", "-", binary=True).stdout
         assert any(pcm[i:i+2] != b"\0\0" for i in range(0, len(pcm), 2)), "audio is silent"
-        frames = media("ffmpeg", "-v", "error", "-ss", "0.4", "-t", "0.7", "-i", "/video.webm",
+        frames = media("ffmpeg", "-v", "error", "-i", "-", "-ss", "0.4", "-t", "0.7",
                        "-vf", "crop=540:110:80:180,format=gray", "-f", "rawvideo", "-", binary=True).stdout
         frame_size = 540 * 110
         images = [frames[i:i+frame_size] for i in range(0, len(frames), frame_size) if len(frames[i:i+frame_size]) == frame_size]
         assert len(images) >= 3 and len(set(images)) >= 3, "cursor motion was not visible in recorded frames"
         # The manually edited narration must determine scene duration.
-        reference = root / "edited.wav"
-        cmd(["podman", "run", "--rm", "--pull=never", "--network=none", "--userns=keep-id",
-             "--user", f"{os.getuid()}:{os.getgid()}", "--mount",
-             f"type=bind,src={root},dst=/scratch,rw=true", image,
-             "flite", "-voice", "kal", "-t", edited, "-o", "/scratch/edited.wav"])
-        with wave.open(str(reference)) as wav:
-            expected_duration = wav.getnframes() / wav.getframerate()
-        duration = float(media("ffprobe", "-v", "error", "-show_entries", "format=duration",
-                               "-of", "default=noprint_wrappers=1:nokey=1", "/video.webm").stdout.strip())
+        duration_args = ["-v", "error", "-show_entries", "format=duration",
+                         "-of", "default=noprint_wrappers=1:nokey=1"]
+        expected_duration = float(cmd([*container, image, "sh", "-c",
+            'flite -voice kal -t "$1" -o /tmp/edited.wav && shift && ffprobe "$@" /tmp/edited.wav',
+            "sh", edited, *duration_args]).stdout)
+        duration = float(media("ffprobe", *duration_args, "-").stdout)
+        leftovers = cmd([engine, "ps", "-aq", "--filter", "label=org.demo-creator.temporary=true"]).stdout
+        assert not leftovers.strip(), f"temporary demo job containers remain: {leftovers}"
         assert duration >= expected_duration, "reviewed narration appears to have been cut off"
         print("PASS: reviewed narration rendered; VP9 video, Opus non-silent audio, moving cursor")
     return 0

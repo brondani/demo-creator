@@ -1,0 +1,69 @@
+name: Record a VS Code demo
+description: Record a reviewed storyboard against a VSIX in offline Microsoft VS Code
+inputs:
+  script:
+    description: Reviewed JSON storyboard path in the checked-out target repository
+    required: true
+  artifact-id:
+    description: GitHub Actions artifact ID for the checked-out commit
+  artifact-repository:
+    description: Repository containing the artifact, defaulting to the calling repository
+  source:
+    description: Local VSIX or direct HTTPS URL, as an alternative to artifact-id
+  member:
+    description: Exact VSIX entry when the Actions artifact contains multiple VSIX files
+  sha256:
+    description: Expected SHA-256 of the selected VSIX
+  workspace:
+    description: Directory to export from the checked-out commit, or . for the whole tree
+  dependencies:
+    description: Companion VSIX paths or HTTPS URLs, one per line in installation order
+  vscode:
+    description: Optional complete Linux x64 VS Code directory or tar.gz archive
+  output:
+    description: Output video path
+    default: demo.webm
+runs:
+  using: composite
+  steps:
+    - name: Build the demo renderer
+      shell: bash
+      env:
+        DEMO_ACTION_PATH: ${{ github.action_path }}
+      run: docker build --platform linux/amd64 -t localhost/demo-creator:2 -f "$DEMO_ACTION_PATH/Containerfile" "$DEMO_ACTION_PATH"
+    - name: Record the VSIX
+      shell: bash
+      env:
+        DEMO_ENGINE: docker
+        DEMO_ACTION_PATH: ${{ github.action_path }}
+        DEFAULT_GH_TOKEN: ${{ github.token }}
+        DEMO_SCRIPT: ${{ inputs.script }}
+        DEMO_ARTIFACT: ${{ inputs.artifact-id }}
+        DEMO_REPOSITORY: ${{ inputs.artifact-repository }}
+        DEMO_SOURCE: ${{ inputs.source }}
+        DEMO_MEMBER: ${{ inputs.member }}
+        DEMO_SHA256: ${{ inputs.sha256 }}
+        DEMO_WORKSPACE: ${{ inputs.workspace }}
+        DEMO_DEPENDENCIES: ${{ inputs.dependencies }}
+        DEMO_VSCODE: ${{ inputs.vscode }}
+        DEMO_OUTPUT: ${{ inputs.output }}
+      run: |
+        set -euo pipefail
+        export GH_TOKEN="${GH_TOKEN:-$DEFAULT_GH_TOKEN}"
+        args=(record --script "$DEMO_SCRIPT" --out "$DEMO_OUTPUT")
+        if [[ -n "$DEMO_ARTIFACT" && -z "$DEMO_SOURCE" ]]; then
+          args+=(--pr-artifact "${DEMO_REPOSITORY:-$GITHUB_REPOSITORY}" "$DEMO_ARTIFACT")
+        elif [[ -n "$DEMO_SOURCE" && -z "$DEMO_ARTIFACT" ]]; then
+          args+=(--source "$DEMO_SOURCE")
+        else
+          echo 'Set exactly one of artifact-id and source.' >&2
+          exit 1
+        fi
+        if [[ -n "$DEMO_MEMBER" ]]; then args+=(--member "$DEMO_MEMBER"); fi
+        if [[ -n "$DEMO_SHA256" ]]; then args+=(--sha256 "$DEMO_SHA256"); fi
+        if [[ -n "$DEMO_WORKSPACE" ]]; then args+=(--workspace "$DEMO_WORKSPACE"); fi
+        if [[ -n "$DEMO_VSCODE" ]]; then args+=(--vscode "$DEMO_VSCODE"); fi
+        while IFS= read -r dependency; do
+          if [[ -n "$dependency" ]]; then args+=(--dependency "$dependency"); fi
+        done <<< "$DEMO_DEPENDENCIES"
+        python3 "$DEMO_ACTION_PATH/demo" "${args[@]}"

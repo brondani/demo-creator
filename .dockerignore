@@ -1,4 +1,5 @@
 *
 !Containerfile
 !renderer.py
+!recording-probe.js
 !requirements-renderer.txt

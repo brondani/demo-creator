@@ -25,7 +25,7 @@ def main():
 
     cli = (ROOT / "demo").read_text()
     version_line = f'VERSION = "{args.version}+dev"'
-    image_line = 'IMAGE = "localhost/demo-creator:1"'
+    image_line = 'IMAGE = "localhost/demo-creator:2"'
     if cli.count(version_line) != 1 or cli.count(image_line) != 1:
         parser.error("release version does not match the development CLI or its image marker")
     cli = cli.replace(version_line, f'VERSION = "{args.version}"')
@@ -33,6 +33,7 @@ def main():
 
     files = [
         ("demo", cli.encode(), 0o755),
+        ("demo.cmd", (ROOT / "demo.cmd").read_bytes(), 0o644),
         ("README.md", (ROOT / "README.md").read_bytes(), 0o644),
         ("LICENSE", (ROOT / "LICENSE").read_bytes(), 0o644),
     ]

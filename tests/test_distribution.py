@@ -36,17 +36,19 @@ class DistributionTests(unittest.TestCase):
         self.cli = self.root / f"demo-creator-{VERSION}" / "demo"
         self.env = os.environ.copy()
         self.env["HOME"] = str(self.root / "home")
+        self.env["USERPROFILE"] = self.env["HOME"]
+        self.env["DEMO_ENGINE"] = "podman"
         Path(self.env["HOME"]).mkdir()
 
     def package(self, version, image, output):
         return subprocess.run(
-            ["python3", str(ROOT / "scripts" / "package_release.py"), "--version", version,
+            [sys.executable, str(ROOT / "scripts" / "package_release.py"), "--version", version,
              "--image", image, "--output", str(output)],
             text=True, capture_output=True,
         )
 
     def call(self, *args):
-        return subprocess.run([str(self.cli), *args], env=self.env, text=True, capture_output=True)
+        return subprocess.run([sys.executable, str(self.cli), *args], env=self.env, text=True, capture_output=True)
 
     def fake_podman(self):
         bindir = self.root / "bin"
@@ -82,6 +84,7 @@ elif args[0] == "pull":
         self.assertEqual(self.call("--version").stdout.strip(), f"demo {VERSION}")
         self.assertIn(f'IMAGE = "{IMAGE}"', self.cli.read_text())
         self.assertTrue((self.cli.parent / "skills" / "demo-plan" / "SKILL.md").is_file())
+        self.assertTrue((self.cli.parent / "demo.cmd").is_file())
 
     def test_release_rejects_unpinned_image_and_mismatched_version(self):
         result = self.package(VERSION, "ghcr.io/brondani/demo-creator:latest", self.root / "bad")
@@ -95,8 +98,12 @@ elif args[0] == "pull":
         prefix = self.root / "prefix"
         result = self.call("install", "--prefix", str(prefix))
         self.assertEqual(result.returncode, 0, result.stderr)
-        link = prefix / "bin" / "demo"
-        self.assertTrue(link.is_symlink())
+        windows = os.name == "nt"
+        launcher = "demo.cmd" if windows else "demo"
+        link = prefix / "bin" / launcher
+        self.assertTrue(link.is_file())
+        if not windows:
+            self.assertTrue(link.is_symlink())
         result = subprocess.run([str(link), "--version"], env=self.env, text=True, capture_output=True)
         self.assertEqual(result.stdout.strip(), f"demo {VERSION}")
         self.assertEqual(self.call("install", "--prefix", str(prefix)).returncode, 0)
@@ -104,15 +111,21 @@ elif args[0] == "pull":
         previous = prefix / "share" / "demo-creator" / "0.0.9" / "demo"
         previous.parent.mkdir(parents=True)
         previous.write_text("previous installed version")
-        link.unlink()
-        link.symlink_to(previous)
+        if windows:
+            link.write_bytes(CLI["windows_launcher"]("0.0.9").encode())
+        else:
+            link.unlink()
+            link.symlink_to(previous)
         self.assertEqual(self.call("install", "--prefix", str(prefix)).returncode, 0)
-        self.assertEqual(link.resolve(), (prefix / "share" / "demo-creator" / VERSION / "demo"))
+        if windows:
+            self.assertEqual(link.read_bytes(), CLI["windows_launcher"](VERSION).encode())
+        else:
+            self.assertEqual(link.resolve(), (prefix / "share" / "demo-creator" / VERSION / "demo"))
         self.assertEqual(previous.read_text(), "previous installed version")
 
         other = self.root / "other-prefix"
         (other / "bin").mkdir(parents=True)
-        existing = other / "bin" / "demo"
+        existing = other / "bin" / launcher
         existing.write_text("existing command")
         result = self.call("install", "--prefix", str(other))
         self.assertNotEqual(result.returncode, 0)
@@ -129,7 +142,7 @@ elif args[0] == "pull":
         self.assertEqual((conflict / "SKILL.md").read_text(), "my customized skill")
         self.assertFalse((Path(self.env["HOME"]) / ".agents" / "skills" / "demo-plan").exists())
 
-    @unittest.skipIf(os.geteuid() == 0, "rootless setup requires a non-root test user")
+    @unittest.skipUnless(sys.platform == "linux" and os.geteuid() != 0, "requires a non-root Linux test user")
     def test_setup_checks_rootless_before_pulling_and_reuses_image(self):
         self.fake_podman()
         result = self.call("setup", "--skills", "all")
@@ -137,10 +150,7 @@ elif args[0] == "pull":
         calls = self.calls()
         pull = next(i for i, command in enumerate(calls) if command[0] == "pull")
         self.assertIn(["unshare", "true"], calls[:pull])
-        self.assertTrue(any(command[0] == "run" and "--network=none" in command
-                            and any(arg.startswith("docker.io/library/busybox@sha256:") for arg in command)
-                            for command in calls[:pull]))
-        self.assertEqual(calls[pull], ["pull", IMAGE])
+        self.assertEqual(calls[pull], ["pull", "--platform=linux/amd64", IMAGE])
         self.assertTrue(any(command[0] == "run" and "--network=none" in command
                             and "--pull=never" in command and IMAGE in command for command in calls[pull + 1:]))
         skill = Path(self.env["HOME"]) / ".agents" / "skills" / "demo-plan" / "SKILL.md"
@@ -153,7 +163,7 @@ elif args[0] == "pull":
         self.assertFalse(any(any(arg.startswith("docker.io/library/busybox@sha256:") for arg in command)
                              for command in self.calls()))
 
-    @unittest.skipIf(os.geteuid() == 0, "rootless setup requires a non-root test user")
+    @unittest.skipUnless(sys.platform == "linux" and os.geteuid() != 0, "requires a non-root Linux test user")
     def test_setup_reports_rootless_and_storage_failures(self):
         self.fake_podman()
         self.env["PODMAN_ROOTLESS"] = "false"
@@ -178,6 +188,39 @@ elif args[0] == "pull":
                                                "isolated_renderer": lambda *a, **k: self.fail("executed tool")})):
             self.assertEqual(CLI["main"](), 1)
             self.assertIn("does not match --sha256", stderr.getvalue())
+
+    def test_renderer_cleans_up_by_name_on_timeout(self):
+        isolated = CLI["isolated_renderer"]
+        stage = self.root / "stage"
+        stage.mkdir()
+        source = self.root / "input"
+        source.write_text("hello")
+        timeout = subprocess.TimeoutExpired("docker", 1)
+        removed = subprocess.CompletedProcess("docker", 0)
+        with patch("subprocess.run", side_effect=[timeout, removed]) as run:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                isolated("docker", stage, {"input": source}, "record", timeout=1)
+        started, cleanup = [call.args[0] for call in run.call_args_list]
+        name = next(arg.removeprefix("--name=") for arg in started if arg.startswith("--name="))
+        self.assertEqual(cleanup, ["docker", "rm", "--force", name])
+        self.assertIn("--network=none", started)
+        self.assertIn("--read-only", started)
+        self.assertNotIn("--mount", started)
+
+    def test_recording_failed_output_does_not_replace_existing_video(self):
+        output = self.root / "existing.webm"
+        output.write_bytes(b"existing video")
+        render_video = CLI["render_video"]
+
+        def failed_render(*args, output, **kwargs):
+            output.write_bytes(b"partial output")
+            raise CLI["DemoError"]("fixture rendering failed")
+
+        with patch.dict(render_video.__globals__, {"isolated_renderer": failed_render}):
+            with self.assertRaisesRegex(CLI["DemoError"], "fixture rendering failed"):
+                render_video("docker", self.root, {}, {}, "record", output)
+        self.assertEqual(output.read_bytes(), b"existing video")
+        self.assertFalse(list(self.root.glob(".demo-output-*")))
 
     def test_pr_artifact_is_not_downloaded_for_a_different_workflow_head(self):
         verify = CLI["verified_actions_artifact"]

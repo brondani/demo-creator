@@ -26,7 +26,7 @@ RUN curl -fsSL --retry 3 "https://github.com/VSCodium/vscodium/releases/download
 COPY requirements-renderer.txt /opt/demo/requirements-renderer.txt
 RUN pip3 install --break-system-packages --no-cache-dir --only-binary=:all: \
       --require-hashes -r /opt/demo/requirements-renderer.txt
-COPY renderer.py /opt/demo/renderer.py
+COPY renderer.py recording-probe.js /opt/demo/
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin demo
 USER demo
 ENV HOME=/home/demo
