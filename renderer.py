@@ -80,10 +80,10 @@ def desktop(editor_dir, binary, flags, workspace, scratch):
                 env=env, stdout=log, stderr=log)
             processes.append(editor)
             with sync_playwright() as playwright:
-                deadline = time.monotonic() + 75
+                deadline = time.monotonic() + 180
                 while editor.poll() is None and time.monotonic() < deadline:
                     try:
-                        browser = playwright.chromium.connect_over_cdp("http://127.0.0.1:9222", timeout=2000)
+                        browser = playwright.chromium.connect_over_cdp("http://127.0.0.1:9222", timeout=5000)
                     except Error:
                         time.sleep(0.3)
                         continue
@@ -365,7 +365,7 @@ def record_extension(inputs, scratch, workspace, scenes, output):
     probe = configure_probe(scratch, flags, identifier, version, scenes)
     print(f"Recording {identifier}@{version} in Microsoft VS Code {editor_version}", flush=True)
     with desktop(editor, "code", flags, workspace, scratch) as (env, page):
-        wait_probe(probe / "ready.json", f"activation of {identifier}@{version}")
+        wait_probe(probe / "ready.json", f"activation of {identifier}@{version}", timeout=90)
 
         def perform(index, scene):
             (probe / f"focus-{index}").touch()

@@ -374,7 +374,7 @@ def isolated_renderer(engine, root, members, operation, *, timeout, output=None)
             "--label=org.demo-creator.temporary=true", "--platform=linux/amd64", "--pull=never",
             "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "--user=10001:10001", "--tmpfs=/tmp:rw,exec,nosuid,nodev,mode=1777,size=3g",
-            "--env=HOME=/tmp/home", "--env=XDG_RUNTIME_DIR=/tmp/runtime"]
+            "--env=HOME=/tmp/home", "--env=XDG_RUNTIME_DIR=/tmp/runtime", "--env=SHELL=/bin/bash"]
     if engine == "podman":
         args += ["--http-proxy=false", "--read-only-tmpfs=false"]
     for variable in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY"):
