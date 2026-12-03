@@ -359,7 +359,8 @@ def require_renderer():
 
 def export_tree(head, destination, workspace="."):
     object_name = head if workspace == "." else f"{head}:{workspace}"
-    git("cat-file", "-e", f"{object_name}^{{tree}}")
+    if workspace != "." and git("cat-file", "-t", object_name) != "tree":
+        raise DemoError(f"workspace is not a directory in {head}: {workspace}")
     run(["git", "archive", "--format=tar", "--output", str(destination), object_name], timeout=120)
 
 

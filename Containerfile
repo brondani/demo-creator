@@ -1,4 +1,4 @@
-FROM --platform=linux/amd64 debian:12.12-slim@sha256:d5d3f9c23164ea16f31852f95bd5959aad1c5e854332fe00f7b3a20fcc9f635c
+FROM debian:12.12-slim@sha256:d5d3f9c23164ea16f31852f95bd5959aad1c5e854332fe00f7b3a20fcc9f635c
 
 LABEL org.opencontainers.image.source="https://github.com/brondani/demo-creator"
 

@@ -47,7 +47,7 @@ jobs:
       - name: Verify rootless Podman
         run: ./demo preflight
       - name: Build renderer
-        run: podman build --pull=always -t localhost/demo-creator:2 -f Containerfile .
+        run: podman build --pull=always --platform linux/amd64 -t localhost/demo-creator:2 -f Containerfile .
       - name: Download official VS Code for activation tests
         run: |
           curl -fsSL --retry 3 https://update.code.visualstudio.com/1.109.5/linux-x64/stable -o "$RUNNER_TEMP/vscode.tar.gz"

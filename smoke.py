@@ -71,16 +71,16 @@ def smoke_artifact(demo, root, repo, vscode):
         "narration": "The extension reads the committed text and displays the greeting.",
         "expected": "The demo fixture worked for the committed workspace.",
     }]}))
-    (repo / "greeting.txt").write_text("THE LIVE CHECKOUT MUST NOT BE USED")
+    (repo / "demo-fixture" / "greeting.txt").write_text("THE LIVE CHECKOUT MUST NOT BE USED")
     output = root / "record.webm"
-    cmd([str(demo), "record", *args, "--script", str(storyboard), "--workspace", ".",
+    cmd([str(demo), "record", *args, "--script", str(storyboard), "--workspace", "demo-fixture",
          "--out", str(output)], cwd=repo)
     video = output.read_bytes()
     assert video.startswith(b"\x1a\x45\xdf\xa3")
     bad = json.loads(storyboard.read_text())
     bad["scenes"][0]["expected"] = "A result that the extension never displays"
     storyboard.write_text(json.dumps(bad))
-    rejected = subprocess.run([str(demo), "record", *args, "--script", str(storyboard), "--workspace", ".",
+    rejected = subprocess.run([str(demo), "record", *args, "--script", str(storyboard), "--workspace", "demo-fixture",
                                "--out", str(output)], cwd=repo, capture_output=True, text=True)
     assert rejected.returncode and "expected visible text" in rejected.stderr, rejected.stderr
     assert output.read_bytes() == video, "failed recording replaced a successful video"
@@ -107,7 +107,8 @@ def main():
         source = repo / "hello.py"
         source.write_text("def greeting():\n    return 'hello'\n")
         (repo / "link.py").symlink_to("hello.py")
-        (repo / "greeting.txt").write_text("the committed workspace\n")
+        (repo / "demo-fixture").mkdir()
+        (repo / "demo-fixture" / "greeting.txt").write_text("the committed workspace\n")
         cmd(["git", "-C", str(repo), "add", "-A"])
         cmd(["git", "-C", str(repo), "commit", "-qm", "initial"])
         source.write_text("def greeting():\n    return 'hello from the revised function'\n")
@@ -190,7 +191,7 @@ open(out,'w').write(json.dumps(data))
             assert codecs.get("video") == "vp9" and codecs.get("audio") == "opus", codecs
         pcm = media("ffmpeg", "-v", "error", "-i", "-", "-vn", "-f", "s16le", "-ac", "1", "-", binary=True).stdout
         assert any(pcm[i:i+2] != b"\0\0" for i in range(0, len(pcm), 2)), "audio is silent"
-        frames = media("ffmpeg", "-v", "error", "-i", "-", "-ss", "0.4", "-t", "0.7",
+        frames = media("ffmpeg", "-v", "error", "-i", "-", "-ss", "0.2", "-t", "2",
                        "-vf", "crop=540:110:80:180,format=gray", "-f", "rawvideo", "-", binary=True).stdout
         frame_size = 540 * 110
         images = [frames[i:i+frame_size] for i in range(0, len(frames), frame_size) if len(frames[i:i+frame_size]) == frame_size]

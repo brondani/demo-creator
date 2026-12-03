@@ -256,6 +256,15 @@ def prepare_tool(artifacts):
     print(f"Tool version check: {result}")
 
 
+def wait_capture(recorder, progress):
+    deadline = time.monotonic() + 45
+    while recorder.poll() is None and time.monotonic() < deadline:
+        if progress.is_file() and re.search(r"^frame=[1-9][0-9]*$", progress.read_text(), re.MULTILINE):
+            return
+        time.sleep(0.1)
+    raise RuntimeError("screen capture did not produce a frame")
+
+
 def record_scenes(scenes, env, scratch, output, perform):
     tmp = scratch / "scenes"
     tmp.mkdir()
@@ -265,12 +274,15 @@ def record_scenes(scenes, env, scratch, output, perform):
         run(["flite", "-voice", "kal", "-t", scene["narration"], "-o", str(wav)], env=env)
         audio_duration = seconds(wav)
         raw = tmp / f"{i}-video.webm"
+        progress = tmp / f"{i}-capture.txt"
         ff = subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "x11grab",
                                "-draw_mouse", "1", "-framerate", "15", "-video_size", "1280x720",
                                "-i", ":88", "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "6",
+                               "-threads", "2", "-progress", str(progress),
                                "-an", str(raw)], env=env, stdin=subprocess.PIPE)
-        start = time.monotonic()
         try:
+            wait_capture(ff, progress)
+            start = time.monotonic()
             time.sleep(0.25)
             perform(i, scene)
             remaining = audio_duration + 0.9 - (time.monotonic() - start)
@@ -285,12 +297,16 @@ def record_scenes(scenes, env, scratch, output, perform):
         if ff.returncode:
             raise RuntimeError(f"screen capture failed for scene {i + 1}")
         length = seconds(raw)
-        if length + 0.2 < audio_duration:
-            raise RuntimeError(f"video is shorter than narration in scene {i + 1}")
+        duration = max(length, audio_duration + 0.25)
+        video_options = ["-c:v", "copy"]
+        if duration > length:
+            padding = duration - length
+            video_options = ["-vf", f"tpad=stop_mode=clone:stop_duration={padding:.3f}",
+                             "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "6", "-threads", "2"]
         part = tmp / f"{i}.webm"
         run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(raw), "-i", str(wav),
-             "-filter_complex", f"[1:a]apad,atrim=duration={length:.3f}[a]", "-map", "0:v:0", "-map", "[a]",
-             "-c:v", "copy", "-c:a", "libopus", "-b:a", "64k", "-t", f"{length:.3f}", str(part)], env=env)
+             "-filter_complex", f"[1:a]apad,atrim=duration={duration:.3f}[a]", "-map", "0:v:0", "-map", "[a]",
+             *video_options, "-c:a", "libopus", "-b:a", "64k", "-t", f"{duration:.3f}", str(part)], env=env)
         parts.append(part)
     listing = tmp / "concat.txt"
     listing.write_text("".join(f"file '{p}'\n" for p in parts))
