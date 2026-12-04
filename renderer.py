@@ -23,6 +23,14 @@ def seconds(path):
     return float(result.strip())
 
 
+def synthesize_narration(text, wav, env=None):
+    assets = Path("/opt/pocket-tts")
+    run([str(assets / "pocket-tts"), "generate", "--config", str(assets / "english.yaml"),
+         "--voice", str(assets / "alba.safetensors"), "--text", "-", "--output-path", str(wav)],
+        input=text, encoding="utf-8", env=env)
+    return seconds(wav)
+
+
 def key(env, *keys):
     run(["xdotool", "key", "--clearmodifiers", *keys], env=env)
 
@@ -271,8 +279,7 @@ def record_scenes(scenes, env, scratch, output, perform):
     parts = []
     for i, scene in enumerate(scenes):
         wav = tmp / f"{i}.wav"
-        run(["flite", "-voice", "kal", "-t", scene["narration"], "-o", str(wav)], env=env)
-        audio_duration = seconds(wav)
+        audio_duration = synthesize_narration(scene["narration"], wav, env)
         raw = tmp / f"{i}-video.webm"
         progress = tmp / f"{i}-capture.txt"
         ff = subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "x11grab",

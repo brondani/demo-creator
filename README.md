@@ -6,6 +6,8 @@ Record a reviewed, narrated WebM of a VSIX running in Microsoft VS Code. The ren
 
 Install Git and Python 3.10 or later. Use rootless Podman or Docker on Linux. On macOS and Windows, start Docker Desktop in Linux container mode. Run the CLI from your usual terminal. The renderer and all VSIX binaries run as Linux amd64. On Apple Silicon, use Docker Desktop's Apple Virtualization framework with Rosetta for amd64 containers. [Docker Desktop settings](https://docs.docker.com/desktop/settings-and-maintenance/settings/)
 
+The renderer's Pocket TTS binary requires AVX2 in the Linux container. It generates English narration on the CPU using the bundled Alba preset. The model, tokenizer, and voice are fetched when the renderer image is built. Recording works offline without a Hugging Face account.
+
 Clone this repository, then build the renderer from the checkout.
 
 ```sh
@@ -153,7 +155,8 @@ The image uses Debian `12.12-slim` with packages selected from the dated `202601
 | greenlet | MIT; PSF license for Stackless-derived files | [greenlet licenses](https://github.com/python-greenlet/greenlet/blob/master/LICENSE) |
 | typing-extensions | PSF-2.0 | [typing-extensions license](https://github.com/python/typing_extensions/blob/main/LICENSE) |
 | xdotool input driver | BSD-3-Clause | [xdotool copyright](https://github.com/jordansissel/xdotool/blob/main/COPYRIGHT) |
-| Flite engine and bundled `kal` voice | CMU permissive license; `kal` is free for use | [Flite COPYING](https://github.com/festvox/flite/blob/master/COPYING), [Festival voice note](https://github.com/festvox/festival/blob/master/COPYING) |
+| Pocket TTS standalone runtime | MIT | [Kyutai Pocket TTS v4.0.0](https://github.com/kyutai-labs/pocket-tts/releases/tag/v4.0.0) |
+| Pocket TTS English model and Alba preset | CC BY 4.0. Model by Kyutai, voice by Alba MacKenna. Attribution is included in `/opt/pocket-tts/NOTICE`. | [Model and tokenizer](https://huggingface.co/kyutai/pocket-tts-without-voice-cloning), [Alba voice license](https://huggingface.co/kyutai/tts-voices#alba-mackenna) |
 | FFmpeg recorder/muxer | LGPL-2.1-or-later in its base configuration; Debian's build may enable GPL components | [FFmpeg license](https://github.com/FFmpeg/FFmpeg/blob/master/LICENSE.md) |
 | libvpx VP9 codec | BSD-3-Clause | [libvpx](https://github.com/webmproject/libvpx) |
 | libopus Opus codec | BSD-style | [Opus license](https://github.com/xiph/opus/blob/main/LICENSE_PLEASE_READ.txt) |

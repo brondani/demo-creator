@@ -199,13 +199,14 @@ open(out,'w').write(json.dumps(data))
         # The manually edited narration must determine scene duration.
         duration_args = ["-v", "error", "-show_entries", "format=duration",
                          "-of", "default=noprint_wrappers=1:nokey=1"]
-        expected_duration = float(cmd([*container, image, "sh", "-c",
-            'flite -voice kal -t "$1" -o /tmp/edited.wav && shift && ffprobe "$@" /tmp/edited.wav',
-            "sh", edited, *duration_args]).stdout)
+        expected_duration = float(cmd([*container, "-w", "/opt/demo", image, "python3", "-c",
+            "from pathlib import Path; import sys; from renderer import synthesize_narration; "
+            "print(synthesize_narration(sys.argv[1], Path('/tmp/edited.wav')))", edited]).stdout)
         duration = float(media("ffprobe", *duration_args, "-").stdout)
         leftovers = cmd([engine, "ps", "-aq", "--filter", "label=org.demo-creator.temporary=true"]).stdout
         assert not leftovers.strip(), f"temporary demo job containers remain: {leftovers}"
-        assert duration >= expected_duration, "reviewed narration appears to have been cut off"
+        # Pocket TTS samples its output, so a second synthesis can vary in duration.
+        assert duration >= 0.9 * expected_duration, "reviewed narration appears to have been cut off"
         print("PASS: reviewed narration rendered; VP9 video, Opus non-silent audio, moving cursor")
     return 0
 
