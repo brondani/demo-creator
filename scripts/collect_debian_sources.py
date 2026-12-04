@@ -55,11 +55,17 @@ def open_url(url):
     raise RuntimeError(f"could not download {url}")
 
 
-def download_source(name, version, target, digest, expected_size):
+def download_source(name, version, target, digest, expected_size, archive_entries=()):
     urls = [f"{BASE}/file/{digest}"]
     upstream = UPSTREAM_SOURCES.get((name, target.name))
     if upstream:
         urls.append(upstream)
+    for entry in archive_entries:
+        if "path" in entry:
+            archive = entry["archive_name"]
+            path = quote(entry["path"].strip("/"), safe="/")
+            filename = quote(entry["name"], safe="")
+            urls.append(f"https://deb.debian.org/{archive}/{path}/{filename}")
     partial = target.with_name(f".{target.name}.part")
     try:
         for url in urls:
@@ -100,15 +106,16 @@ def collect(package, output):
         digest = record["hash"]
         if not HASH.fullmatch(digest):
             raise ValueError(f"invalid snapshot hash for {name} {version}")
-        info = next((entry for entry in metadata["fileinfo"][digest]
-                     if entry["archive_name"] in ("debian", "debian-security")), None)
-        if info is None:
+        archives = [entry for entry in metadata["fileinfo"][digest]
+                    if entry["archive_name"] in ("debian", "debian-security")]
+        if not archives:
             continue
+        info = archives[0]
         filename = info["name"]
         if Path(filename).name != filename or filename in (".", "..") or filename in filenames:
             raise ValueError(f"invalid or duplicate source filename: {filename!r}")
         filenames.add(filename)
-        download_source(name, version, folder / filename, digest, info["size"])
+        download_source(name, version, folder / filename, digest, info["size"], archives)
     if not any(filename.endswith(".dsc") for filename in filenames):
         raise ValueError(f"source package has no .dsc file: {name} {version}")
     print(f"Collected {name} {version}", flush=True)

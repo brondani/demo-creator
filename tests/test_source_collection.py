@@ -70,6 +70,17 @@ class SourceCollectionTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), expected)
             self.assertEqual(list(folder.iterdir()), [target])
 
+    def test_truncated_snapshot_uses_verified_archive_mirror(self):
+        expected = b"full archive from mirror"
+        digest = hashlib.sha1(expected).hexdigest()
+        info = {"name": "pkg_1.0.orig.tar.xz", "archive_name": "debian", "path": "/pool/main/p/pkg"}
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / info["name"]
+            with patch.object(collector, "open_url", side_effect=[io.BytesIO(expected[:4]), io.BytesIO(expected)]) as fetch:
+                collector.download_source("pkg", "1.0", target, digest, len(expected), [info])
+            self.assertEqual(fetch.call_args.args[0], "https://deb.debian.org/debian/pool/main/p/pkg/pkg_1.0.orig.tar.xz")
+            self.assertEqual(target.read_bytes(), expected)
+
 
 if __name__ == "__main__":
     unittest.main()
