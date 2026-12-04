@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+from http.client import HTTPException
 import json
 from pathlib import Path
 import re
@@ -17,6 +18,9 @@ NAME = re.compile(r"[a-z0-9][a-z0-9+.-]+\Z")
 VERSION = re.compile(r"(?:[0-9]+:)?[0-9][a-zA-Z0-9.+~:-]*\Z")
 HASH = re.compile(r"[0-9a-f]{40}\Z")
 BASE = "https://snapshot.debian.org"
+UPSTREAM_SOURCES = {
+    ("ffmpeg", "ffmpeg_5.1.8.orig.tar.xz"): "https://ffmpeg.org/releases/ffmpeg-5.1.8.tar.xz",
+}
 
 
 def sources(inventory):
@@ -51,6 +55,34 @@ def open_url(url):
     raise RuntimeError(f"could not download {url}")
 
 
+def download_source(name, version, target, digest, expected_size):
+    urls = [f"{BASE}/file/{digest}"]
+    upstream = UPSTREAM_SOURCES.get((name, target.name))
+    if upstream:
+        urls.append(upstream)
+    partial = target.with_name(f".{target.name}.part")
+    try:
+        for url in urls:
+            checksum = hashlib.sha1()
+            size = 0
+            try:
+                with open_url(url) as response, partial.open("wb") as file:
+                    while chunk := response.read(1024 * 1024):
+                        checksum.update(chunk)
+                        size += len(chunk)
+                        file.write(chunk)
+            except (OSError, HTTPException) as exc:
+                print(f"Failed to download {url}: {exc}", file=sys.stderr)
+                continue
+            if checksum.hexdigest() == digest and size == expected_size:
+                partial.replace(target)
+                return
+            print(f"Rejected {url}: size or SHA-1 mismatch ({size} bytes, expected {expected_size})", file=sys.stderr)
+    finally:
+        partial.unlink(missing_ok=True)
+    raise ValueError(f"source file failed integrity check: {name} {version} {target.name}")
+
+
 def collect(package, output):
     name, version = package
     metadata_url = f"{BASE}/mr/package/{quote(name, safe='')}/{quote(version, safe='')}/srcfiles?fileinfo=1"
@@ -76,16 +108,7 @@ def collect(package, output):
         if Path(filename).name != filename or filename in (".", "..") or filename in filenames:
             raise ValueError(f"invalid or duplicate source filename: {filename!r}")
         filenames.add(filename)
-        target = folder / filename
-        checksum = hashlib.sha1()
-        size = 0
-        with open_url(f"{BASE}/file/{digest}") as response, target.open("xb") as file:
-            while chunk := response.read(1024 * 1024):
-                checksum.update(chunk)
-                size += len(chunk)
-                file.write(chunk)
-        if checksum.hexdigest() != digest or size != info["size"]:
-            raise ValueError(f"source file failed integrity check: {name} {version} {filename}")
+        download_source(name, version, folder / filename, digest, info["size"])
     if not any(filename.endswith(".dsc") for filename in filenames):
         raise ValueError(f"source package has no .dsc file: {name} {version}")
     print(f"Collected {name} {version}", flush=True)

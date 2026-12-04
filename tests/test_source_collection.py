@@ -58,6 +58,18 @@ class SourceCollectionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "integrity check"):
                 collector.collect(("pkg", "1.0"), Path(temp))
 
+    def test_truncated_snapshot_uses_verified_ffmpeg_upstream_archive(self):
+        expected = b"full archive from upstream"
+        digest = hashlib.sha1(expected).hexdigest()
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            target = folder / "ffmpeg_5.1.8.orig.tar.xz"
+            with patch.object(collector, "open_url", side_effect=[io.BytesIO(expected[:4]), io.BytesIO(expected)]) as fetch:
+                collector.download_source("ffmpeg", "7:5.1.8-0+deb12u1", target, digest, len(expected))
+            self.assertEqual(fetch.call_args.args[0], "https://ffmpeg.org/releases/ffmpeg-5.1.8.tar.xz")
+            self.assertEqual(target.read_bytes(), expected)
+            self.assertEqual(list(folder.iterdir()), [target])
+
 
 if __name__ == "__main__":
     unittest.main()
