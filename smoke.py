@@ -67,6 +67,10 @@ def smoke_artifact(demo, root, repo, vscode):
     storyboard = root / "record.json"
     storyboard.write_text(json.dumps({"version": 1, "scenes": [{
         "file": "greeting.txt", "command": "demotest.showGreeting",
+        "narration": "The extension first offers to show the greeting.",
+        "expected": "Show the committed greeting",
+    }, {
+        "file": "greeting.txt", "command": "demotest.showGreeting",
         "clicks": ["Show the committed greeting"],
         "narration": "The extension reads the committed text and displays the greeting.",
         "expected": "The demo fixture worked for the committed workspace.",
@@ -78,7 +82,7 @@ def smoke_artifact(demo, root, repo, vscode):
     video = output.read_bytes()
     assert video.startswith(b"\x1a\x45\xdf\xa3")
     bad = json.loads(storyboard.read_text())
-    bad["scenes"][0]["expected"] = "A result that the extension never displays"
+    bad["scenes"][-1]["expected"] = "A result that the extension never displays"
     storyboard.write_text(json.dumps(bad))
     rejected = subprocess.run([str(demo), "record", *args, "--script", str(storyboard), "--workspace", "demo-fixture",
                                "--out", str(output)], cwd=repo, capture_output=True, text=True)
@@ -191,7 +195,15 @@ open(out,'w').write(json.dumps(data))
             assert codecs.get("video") == "vp9" and codecs.get("audio") == "opus", codecs
         pcm = media("ffmpeg", "-v", "error", "-i", "-", "-vn", "-f", "s16le", "-ac", "1", "-", binary=True).stdout
         assert any(pcm[i:i+2] != b"\0\0" for i in range(0, len(pcm), 2)), "audio is silent"
-        frames = media("ffmpeg", "-v", "error", "-i", "-", "-ss", "0.2", "-t", "2",
+        def sample_frame(at):
+            return media("ffmpeg", "-v", "error", "-i", "-", "-ss", at, "-frames:v", "1",
+                         "-vf", "scale=160:90,format=gray", "-f", "rawvideo", "-", binary=True).stdout
+        first_frame = sample_frame("0.2")
+        last_title_frame = sample_frame("4.8")
+        assert len(first_frame) == len(last_title_frame) == 160 * 90
+        average_change = sum(abs(a - b) for a, b in zip(first_frame, last_title_frame)) / len(first_frame)
+        assert average_change < 1, "title card did not hold"
+        frames = media("ffmpeg", "-v", "error", "-i", "-", "-ss", "5", "-t", "6",
                        "-vf", "crop=540:110:80:180,format=gray", "-f", "rawvideo", "-", binary=True).stdout
         frame_size = 540 * 110
         images = [frames[i:i+frame_size] for i in range(0, len(frames), frame_size) if len(frames[i:i+frame_size]) == frame_size]
@@ -207,7 +219,7 @@ open(out,'w').write(json.dumps(data))
         assert not leftovers.strip(), f"temporary demo job containers remain: {leftovers}"
         # Pocket TTS samples its output, so a second synthesis can vary in duration.
         assert duration >= 0.9 * expected_duration, "reviewed narration appears to have been cut off"
-        print("PASS: reviewed narration rendered; VP9 video, Opus non-silent audio, moving cursor")
+        print("PASS: title card holds before editor capture; VP9 video, Opus narration, moving cursor")
     return 0
 
 

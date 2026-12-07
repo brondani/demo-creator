@@ -37,7 +37,7 @@ On Linux, `demo` selects Podman when installed. Set `DEMO_ENGINE=docker` to choo
 
 ## Record a PR or nightly build
 
-Create a reviewed scenario JSON. Use contributed command IDs from the primary extension's `package.json` and the exact visible labels and result for your scenario. This example assumes the extension exposes `example.showSummary` and reads the active file.
+Create a reviewed scenario JSON. Use command or view IDs from the primary extension's `package.json` and the exact visible labels and result for your scenario. This example assumes the extension exposes `example.showSummary` and reads the active file.
 
 ```json
 {
@@ -54,7 +54,9 @@ Create a reviewed scenario JSON. Use contributed command IDs from the primary ex
 }
 ```
 
-A scene runs one contributed command with no arguments. It can open a workspace file first and click up to five uniquely visible text labels in order. The recorder requires the expected text to become visible in the VS Code workbench after the command. Use one to six scenes. Choose distinct results when consecutive scenes keep previous text on screen. Workbench notifications, Quick Picks, and dialogs work with these actions. Features whose output is inside a webview, terminal, custom canvas, or native file picker may require a different scenario.
+A scene runs one command with no arguments. Use a contributed command ID, `workbench.view.extension.<container-id>` to open a contributed view container, or `<view-id>.focus` to focus a contributed view. A scene can open a workspace file first and click up to five uniquely visible text labels in order. The recorder requires the expected text to become visible in the VS Code workbench after the command. Use one to six scenes. Choose distinct results when consecutive scenes keep previous text on screen. Workbench notifications, Quick Picks, and dialogs work with these actions. Features whose output is inside a webview, terminal, custom canvas, or native file picker may require a different scenario.
+
+Set `pauseAfter` on a scene to hold its view for up to 15 seconds after the narration. A top-level `pronunciations` object maps case-sensitive whole words to spoken spellings, for example `{"CMSIS": "see am sees"}`. The renderer applies these spellings when synthesizing narration.
 
 From the target repository, after checking out the commit:
 
@@ -127,7 +129,9 @@ demo plan --commit HEAD --out draft.json
 demo render --script draft.json --out walkthrough.webm
 ```
 
-Review and edit the draft between commands. `render` checks the recorded Git revision and its evidence and captures the supplied walkthrough in VSCodium. The actions are `open_file`, `find_text`, `goto_line`, and `scroll_down`. The video illustrates changed source code. The `demo-plan` and `demo-render` agent skills cover this workflow. Install them with `demo install-skills --for all` or choose `codex` or `vscode`.
+Review and edit the draft between commands. `render` checks the recorded Git revision and its evidence, then opens with a narrated title card using the head commit's subject. The card stays on screen for at least five seconds, including at least two seconds after the narration. The walkthrough then captures the editor actions in VSCodium. The actions are `open_file`, `find_text`, `goto_line`, and `scroll_down`. The `demo-plan` and `demo-render` agent skills cover this workflow. Install them with `demo install-skills --for all` or choose `codex` or `vscode`.
+
+Integrations that already have a language model can use `demo plan --commit HEAD --prepare` to read the pinned `revision`, `prompt`, and scene `schema` as JSON on stdout. Send the prompt and schema through the integration's model, then pass the pinned `revision` and the returned `scenes` as a JSON object on stdin to `demo finish-plan --out draft.json` from the same Git repository. Demo Creator validates the scenes against the recorded revision before saving the storyboard.
 
 ## Development and releases
 

@@ -20,7 +20,7 @@ import uuid
 import zipfile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "0.2.2+dev"
+VERSION = "0.2.3+dev"
 IMAGE = "localhost/demo-creator:2"
 PREFLIGHT_IMAGE = ("docker.io/library/busybox@sha256:"
                    "73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662")
@@ -145,7 +145,7 @@ def schema():
                 "action": {"anyOf": actions}}}}}}
 
 
-def plan(args):
+def prepare_plan(args):
     if args.commit:
         head = oid(args.commit)
         headers = git("cat-file", "-p", head).split("\n\n", 1)[0].splitlines()
@@ -170,18 +170,30 @@ def plan(args):
               "an editor action, and what the viewer should see. Prefer find_text with an exact unique snippet from the new file; "
               "otherwise use open_file. Allowed actions: open_file, find_text, goto_line, scroll_down. "
               "Use only these changed paths: " + json.dumps(paths) + "\n<untrusted_diff>\n" + diff + "\n</untrusted_diff>\n")
+    return {"revision": {"kind": kind, "base": base, "head": head, "files": paths},
+            "prompt": prompt, "schema": schema()}
+
+
+def save_plan(revision, scenes, out):
+    draft = validate({"version": 1, "revision": revision, "scenes": scenes}, repo=True)
+    Path(out).write_text(json.dumps(draft, indent=2) + "\n", encoding="utf-8")
+    print(f"Wrote {out}; review and edit it before rendering")
+
+
+def plan(args):
+    request = prepare_plan(args)
+    if args.prepare:
+        print(json.dumps(request))
+        return
     with tempfile.TemporaryDirectory(prefix="demo-plan-") as temp:
         schema_file = Path(temp) / "schema.json"
         response = Path(temp) / "response.json"
-        schema_file.write_text(json.dumps(schema()))
+        schema_file.write_text(json.dumps(request["schema"]))
         run(["codex", "exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
              "--sandbox", "read-only", "--output-schema", schema_file.name,
-             "--output-last-message", response.name, "-"], cwd=temp, input=prompt, timeout=180)
+             "--output-last-message", response.name, "-"], cwd=temp, input=request["prompt"], timeout=180)
         proposal = json.loads(response.read_text())
-    draft = validate({"version": 1, "revision": {"kind": kind, "base": base, "head": head, "files": paths},
-                      "scenes": proposal["scenes"]}, repo=True)
-    Path(args.out).write_text(json.dumps(draft, indent=2) + "\n", encoding="utf-8")
-    print(f"Wrote {args.out}; review and edit it before rendering")
+    save_plan(request["revision"], proposal["scenes"], args.out)
 
 
 def container_engine():
@@ -576,15 +588,21 @@ def load_storyboard(path):
 
 
 def validate_recording(data):
-    if (not isinstance(data, dict) or set(data) != {"version", "scenes"} or
+    if (not isinstance(data, dict) or set(data) - {"pronunciations"} != {"version", "scenes"} or
             type(data["version"]) is not int or data["version"] != 1):
         raise DemoError("recording script must contain version 1 and scenes")
+    pronunciations = data.get("pronunciations", {})
+    if (not isinstance(pronunciations, dict) or len(pronunciations) > 32 or
+            not all(isinstance(word, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,31}", word)
+                    and isinstance(spoken, str) and 1 <= len(spoken.strip()) <= 64 and spoken.isprintable()
+                    for word, spoken in pronunciations.items())):
+        raise DemoError("pronunciations must map up to 32 words to short spoken spellings")
     scenes = data["scenes"]
     if not isinstance(scenes, list) or not 1 <= len(scenes) <= 6:
         raise DemoError("recording script needs one to six scenes")
     for i, scene in enumerate(scenes, 1):
         if (not isinstance(scene, dict) or not {"command", "narration", "expected"} <= set(scene)
-                or not set(scene) <= {"file", "command", "clicks", "narration", "expected"}):
+                or not set(scene) <= {"file", "command", "clicks", "narration", "expected", "pauseAfter"}):
             raise DemoError(f"scene {i}: invalid fields")
         for field, maximum in (("command", 200), ("narration", 500), ("expected", 200)):
             value = scene[field]
@@ -592,6 +610,8 @@ def validate_recording(data):
                 raise DemoError(f"scene {i}: invalid {field}")
         if "file" in scene and not safe_path(scene["file"]):
             raise DemoError(f"scene {i}: invalid workspace file")
+        if "pauseAfter" in scene and (type(scene["pauseAfter"]) not in (int, float) or not 0 <= scene["pauseAfter"] <= 15):
+            raise DemoError(f"scene {i}: pauseAfter must be between 0 and 15 seconds")
         clicks = scene.get("clicks", [])
         if (not isinstance(clicks, list) or len(clicks) > 5
                 or not all(isinstance(text, str) and 1 <= len(text.strip()) <= 200 for text in clicks)):
@@ -622,8 +642,10 @@ def render(args):
     with tempfile.TemporaryDirectory(prefix="demo-render-") as temp:
         root = Path(temp)
         tree = root / "workspace.tar"
-        export_tree(draft["revision"]["head"], tree)
-        render_video(engine, root, draft, {"workspace.tar": tree}, "walkthrough", args.out)
+        head = draft["revision"]["head"]
+        export_tree(head, tree)
+        title = git("show", "-s", "--no-show-signature", "--no-notes", "--format=%s", head, "--")
+        render_video(engine, root, {**draft, "title": title}, {"workspace.tar": tree}, "walkthrough", args.out)
 
 
 def record(args):
@@ -670,7 +692,11 @@ def main():
     choice.add_argument("--commit")
     choice.add_argument("--base")
     a.add_argument("--head")
-    a.add_argument("--out", required=True)
+    output = a.add_mutually_exclusive_group(required=True)
+    output.add_argument("--out", help="draft with Codex and save to this path")
+    output.add_argument("--prepare", action="store_true", help="emit the revision, model prompt, and schema as JSON")
+    finish = sub.add_parser("finish-plan", help="validate and save a revision and scenes supplied as JSON on stdin")
+    finish.add_argument("--out", required=True)
     b = sub.add_parser("render", help="render a reviewed Git source walkthrough")
     b.add_argument("--script", required=True)
     b.add_argument("--out", required=True)
@@ -696,6 +722,11 @@ def main():
             if bool(args.base) != bool(args.head):
                 raise DemoError("--base and --head must be supplied together")
             plan(args)
+        elif args.command == "finish-plan":
+            data = json.load(sys.stdin.buffer)
+            if not isinstance(data, dict) or set(data) != {"revision", "scenes"}:
+                raise DemoError("expected a JSON object with revision and scenes")
+            save_plan(data["revision"], data["scenes"], args.out)
         elif args.command == "render":
             render(args)
         elif args.command == "record":

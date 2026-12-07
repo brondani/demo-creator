@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import textwrap
 import time
 import zipfile
 
@@ -29,6 +30,13 @@ def synthesize_narration(text, wav, env=None):
          "--voice", str(assets / "alba.safetensors"), "--text", "-", "--output-path", str(wav)],
         input=text, encoding="utf-8", env=env)
     return seconds(wav)
+
+
+def spoken_narration(text, pronunciations):
+    if not pronunciations:
+        return text
+    words = "|".join(re.escape(word) for word in pronunciations)
+    return re.sub(rf"\b(?:{words})\b", lambda match: pronunciations[match[0]], text)
 
 
 def key(env, *keys):
@@ -273,13 +281,42 @@ def wait_capture(recorder, progress):
     raise RuntimeError("screen capture did not produce a frame")
 
 
-def record_scenes(scenes, env, scratch, output, perform):
+def walkthrough_opening(scratch, title):
+    title = " ".join(title.split())
+    if not any(character.isalnum() for character in title):
+        title = "Source changes"
+    if len(title) > 104:
+        title = f"{title[:103].rstrip()}…"
+    (scratch / "opening-title.txt").write_text(textwrap.fill(title, width=30), encoding="utf-8")
+    wav = scratch / "opening.wav"
+    narration_duration = synthesize_narration(title, wav)
+    duration = max(5, narration_duration + 0.35 + 2)
+    opening = scratch / "opening.webm"
+    filters = (
+        "drawbox=x=64:y=96:w=1152:h=528:color=0x14243B:t=fill,"
+        "drawbox=x=64:y=96:w=5:h=528:color=0x5EEAD4:t=fill,"
+        "drawtext=font=monospace:text=SOURCE WALKTHROUGH:fontsize=25:fontcolor=0x5EEAD4:x=122:y=150,"
+        "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf:"
+        "textfile=opening-title.txt:expansion=none:fontsize=56:line_spacing=12:"
+        "fontcolor=0xF1F5F9:x=120:y=(h-text_h)/2"
+    )
+    run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+         "-i", "color=c=0x0B1526:s=1280x720:r=15", "-i", str(wav),
+         "-vf", filters, "-af", "adelay=350:all=1,apad", "-t", f"{duration:.3f}",
+         "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "6", "-threads", "2",
+         "-c:a", "libopus", "-b:a", "64k", str(opening)], cwd=scratch)
+    return opening
+
+
+def record_scenes(scenes, env, scratch, output, perform, opening=None, after_capture=None, pronunciations=None):
     tmp = scratch / "scenes"
     tmp.mkdir()
-    parts = []
+    parts = [opening] if opening else []
     for i, scene in enumerate(scenes):
         wav = tmp / f"{i}.wav"
-        audio_duration = synthesize_narration(scene["narration"], wav, env)
+        narration = spoken_narration(scene["narration"], pronunciations)
+        audio_duration = synthesize_narration(narration, wav, env)
+        pause_after = scene.get("pauseAfter", 0.9)
         raw = tmp / f"{i}-video.webm"
         progress = tmp / f"{i}-capture.txt"
         ff = subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "x11grab",
@@ -292,7 +329,7 @@ def record_scenes(scenes, env, scratch, output, perform):
             start = time.monotonic()
             time.sleep(0.25)
             perform(i, scene)
-            remaining = audio_duration + 0.9 - (time.monotonic() - start)
+            remaining = audio_duration + pause_after - (time.monotonic() - start)
             time.sleep(max(0.8, remaining))
         finally:
             try:
@@ -303,8 +340,10 @@ def record_scenes(scenes, env, scratch, output, perform):
                 raise
         if ff.returncode:
             raise RuntimeError(f"screen capture failed for scene {i + 1}")
+        if after_capture:
+            after_capture(i, scene)
         length = seconds(raw)
-        duration = max(length, audio_duration + 0.25)
+        duration = max(length, audio_duration + scene.get("pauseAfter", 0.25))
         video_options = ["-c:v", "copy"]
         if duration > length:
             padding = duration - length
@@ -328,19 +367,21 @@ def workspace_file(workspace, value):
     return path
 
 
-def walkthrough(inputs, scratch, workspace, scenes, output):
+def walkthrough(scratch, workspace, script, output):
+    scenes = script["scenes"]
     for scene in scenes:
         if scene["action"]["type"] not in ("open_file", "find_text", "goto_line", "scroll_down"):
             raise ValueError("unsupported source walkthrough action")
         workspace_file(workspace, scene["action"]["path"])
     write_settings(scratch)
+    opening = walkthrough_opening(scratch, script.get("title", ""))
     flags = ["--no-sandbox", "--disable-updates", "--disable-extensions",
              f"--user-data-dir={scratch / 'profile'}", f"--extensions-dir={scratch / 'extensions'}"]
     with desktop(Path("/opt/codium"), "codium", flags, workspace, scratch) as (env, page):
-        record_scenes(scenes, env, scratch, output, lambda _, scene: action(scene["action"], env))
+        record_scenes(scenes, env, scratch, output, lambda _, scene: action(scene["action"], env), opening=opening)
 
 
-def wait_probe(path, description, timeout=30):
+def wait_probe(path, description, timeout=30, *, while_pending=None):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if path.is_file():
@@ -348,11 +389,25 @@ def wait_probe(path, description, timeout=30):
             if not response["ok"]:
                 raise RuntimeError(f"{description}: {response['error']}")
             return
+        if while_pending and while_pending():
+            return
         time.sleep(0.1)
     raise RuntimeError(f"{description}: no response from the VS Code extension host")
 
 
-def record_extension(inputs, scratch, workspace, scenes, output):
+def recording_commands(manifest):
+    contributes = manifest.get("contributes") or {}
+    commands = contributes.get("commands") or []
+    commands = [commands] if isinstance(commands, dict) else commands
+    allowed = {entry["command"] for entry in commands}
+    for containers in (contributes.get("viewsContainers") or {}).values():
+        allowed.update(f"workbench.view.extension.{entry['id']}" for entry in containers)
+    for views in (contributes.get("views") or {}).values():
+        allowed.update(f"{entry['id']}.focus" for entry in views)
+    return allowed
+
+
+def record_extension(inputs, scratch, workspace, script, output):
     from playwright.sync_api import expect
 
     editor = editor_input(inputs, scratch)
@@ -360,12 +415,11 @@ def record_extension(inputs, scratch, workspace, scenes, output):
     flags, editor_version, identifier, version = install_vsix(editor, artifacts, scratch)
     with zipfile.ZipFile(artifacts / "primary.vsix") as archive:
         manifest = json.loads(archive.read("extension/package.json"))
-    commands = manifest.get("contributes", {}).get("commands", [])
-    commands = [commands] if isinstance(commands, dict) else commands
-    declared = {entry["command"] for entry in commands}
+    declared = recording_commands(manifest)
+    scenes = script["scenes"]
     for scene in scenes:
         if scene["command"] not in declared:
-            raise ValueError(f"{identifier} does not contribute command {scene['command']}")
+            raise ValueError(f"{identifier} does not contribute command or view {scene['command']}")
         if "file" in scene:
             scene["file"] = str(workspace_file(workspace, scene["file"]))
 
@@ -373,6 +427,26 @@ def record_extension(inputs, scratch, workspace, scenes, output):
     print(f"Recording {identifier}@{version} in Microsoft VS Code {editor_version}", flush=True)
     with desktop(editor, "code", flags, workspace, scratch) as (env, page):
         wait_probe(probe / "ready.json", f"activation of {identifier}@{version}", timeout=90)
+        quick_input = page.locator(".quick-input-widget").filter(visible=True)
+        quick_list = quick_input.locator(".quick-input-list").filter(visible=True)
+
+        def command_description(index, scene):
+            return f"scene {index + 1} command {scene['command']}"
+
+        def picker_contains_expected(scene):
+            return quick_input.get_by_text(scene["expected"], exact=True).filter(visible=True).first.is_visible()
+
+        def reveal_picker_label(scene):
+            if picker_contains_expected(scene):
+                return True
+            # VS Code virtualizes long Quick Picks, so lower rows only exist in
+            # the DOM once the list has been scrolled toward them.
+            if quick_list.count():
+                bounds = quick_list.first.bounding_box(timeout=100)
+                if bounds:
+                    page.mouse.move(bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2)
+                    page.mouse.wheel(0, int(bounds["height"] / 2))
+            return False
 
         def perform(index, scene):
             (probe / f"focus-{index}").touch()
@@ -384,13 +458,23 @@ def record_extension(inputs, scratch, workspace, scenes, output):
             (probe / f"run-{index}").touch()
             for label in scene.get("clicks", []):
                 page.get_by_text(label, exact=True).filter(visible=True).click(timeout=15000)
-            wait_probe(probe / f"done-{index}.json", f"scene {index + 1} command {scene['command']}")
+            wait_probe(probe / f"done-{index}.json", command_description(index, scene),
+                       while_pending=lambda: reveal_picker_label(scene))
             try:
                 expect(expected.first).to_be_in_viewport(timeout=15000)
             except AssertionError as exc:
                 raise RuntimeError(f"scene {index + 1}: expected visible text {scene['expected']!r}") from exc
 
-        record_scenes(scenes, env, scratch, output, perform)
+        def finish_command(index, scene):
+            done = probe / f"done-{index}.json"
+            # A command can await a Quick Pick or Input Box. Keep it open for the
+            # recording, then dismiss it and collect the command's actual result.
+            if not done.is_file() and picker_contains_expected(scene):
+                key(env, "Escape")
+            wait_probe(done, command_description(index, scene))
+
+        record_scenes(scenes, env, scratch, output, perform, after_capture=finish_command,
+                      pronunciations=script.get("pronunciations"))
         (probe / "finished").touch()
 
 
@@ -412,15 +496,15 @@ def main(operation):
             print(f"Activated {identifier}@{version} in isolated VS Code {editor_version}")
         elif operation in ("walkthrough", "record"):
             workspace = workspace_input(inputs, scratch)
-            scenes = json.loads((inputs / "script.json").read_text())["scenes"]
+            script = json.loads((inputs / "script.json").read_text())
             output = scratch / "demo.webm"
             # Reserve the engine's stdout for binary video. Child-process logs go to stderr.
             with os.fdopen(os.dup(sys.stdout.fileno()), "wb") as video:
                 os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
                 if operation == "record":
-                    record_extension(inputs, scratch, workspace, scenes, str(output))
+                    record_extension(inputs, scratch, workspace, script, str(output))
                 else:
-                    walkthrough(inputs, scratch, workspace, scenes, str(output))
+                    walkthrough(scratch, workspace, script, str(output))
                 with output.open("rb") as source:
                     shutil.copyfileobj(source, video)
         else:
