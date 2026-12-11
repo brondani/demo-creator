@@ -9,10 +9,10 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources \
  && printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/%s/ bookworm-security main\n' "$DEBIAN_SNAPSHOT" >> /etc/apt/sources.list \
  && apt-get -o Acquire::Check-Valid-Until=false update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates curl ffmpeg libasound2 libatk-bridge2.0-0 libatk1.0-0 \
+      ca-certificates curl ffmpeg fonts-dejavu-core libasound2 libatk-bridge2.0-0 libatk1.0-0 \
       libcups2 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0 libgtk-3-0 \
       libnss3 libx11-xcb1 libxcomposite1 libxdamage1 libxfixes3 libxkbcommon0 \
-      libxrandr2 openbox python3 python3-pip xauth xdotool xvfb \
+      libxrandr2 openbox python3 python3-pip wmctrl xauth xdotool xvfb \
  && rm -rf /var/lib/apt/lists/*
 
 ARG CODIUM_VERSION=1.105.17075

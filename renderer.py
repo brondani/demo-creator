@@ -1,6 +1,7 @@
 """Offline desktop renderer. The storyboard is data; it never becomes code."""
 from contextlib import contextmanager
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -12,6 +13,14 @@ import tempfile
 import textwrap
 import time
 import zipfile
+
+
+WIDTH, HEIGHT, FPS = 1920, 1080, 30
+VIDEO_OPTIONS = ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "6", "-row-mt", "1",
+                 "-threads", "4", "-lag-in-frames", "0", "-b:v", "0", "-crf", "22", "-g", "60",
+                 "-pix_fmt", "yuv420p"]
+AUDIO_OPTIONS = ["-c:a", "libopus", "-b:a", "96k", "-ar", "48000", "-ac", "1"]
+NARRATION_LEAD = 0.35
 
 
 def run(args, **kw):
@@ -43,41 +52,147 @@ def key(env, *keys):
     run(["xdotool", "key", "--clearmodifiers", *keys], env=env)
 
 
-def pointer(env):
-    for x in range(80, 620, 24):
-        run(["xdotool", "mousemove", str(x), str(190 + x // 12)], env=env,
-            stdout=subprocess.DEVNULL)
-        time.sleep(0.028)
+def type_text(text, env):
+    # Brief pauses at natural breaks keep a path or a search term readable as it appears.
+    chunks = re.findall(r".{1,14}?(?:[/_.\- ]|$)|.{1,14}", text, flags=re.DOTALL)
+    for index, chunk in enumerate(chunks):
+        run(["xdotool", "type", "--clearmodifiers", "--delay", str((49, 64, 42)[index % 3]),
+             "--", chunk], env=env)
+        if index + 1 < len(chunks):
+            time.sleep(0.065)
 
 
-def action(item, env):
-    pointer(env)
+class DesktopPointer:
+    def __init__(self, env, page):
+        self.env = env
+        self.page = page
+        self.position = (round(WIDTH * 0.73), round(HEIGHT * 0.74))
+        self.place(*self.position)
+
+    def place(self, x, y):
+        run(["xdotool", "mousemove", str(x), str(y)], env=self.env)
+        self.position = (x, y)
+
+    def move(self, bounds):
+        scale = self.page.evaluate("window.devicePixelRatio")
+        x = (max(0, bounds["x"]) + min(WIDTH / scale, bounds["x"] + bounds["width"])) / 2
+        y = (max(0, bounds["y"]) + min(HEIGHT / scale, bounds["y"] + bounds["height"])) / 2
+        end_x, end_y = round(x * scale), round(y * scale)
+        start_x, start_y = self.position
+        dx, dy = end_x - start_x, end_y - start_y
+        distance = math.hypot(dx, dy)
+        if distance < 2:
+            return x, y
+        duration = min(0.72, 0.20 + distance / 1900)
+        steps = math.ceil(duration * 55)
+        bend = min(32, distance * 0.1)
+        start = time.monotonic()
+        for step in range(1, steps + 1):
+            fraction = step / steps
+            ease = fraction * fraction * (3 - 2 * fraction)
+            arc = bend * math.sin(math.pi * ease) / distance
+            self.place(round(start_x + dx * ease - dy * arc), round(start_y + dy * ease + dx * arc))
+            time.sleep(max(0, start + duration * fraction - time.monotonic()))
+        return x, y
+
+    def click(self, target):
+        # Playwright resolves and scrolls the target. The click itself comes from X11.
+        target.click(trial=True, timeout=15000)
+        bounds = target.bounding_box(timeout=1500)
+        if not bounds:
+            raise RuntimeError("click target disappeared before it could be clicked")
+        x, y = self.move(bounds)
+        if not target.evaluate("(element, [x, y]) => element.contains(document.elementFromPoint(x, y))", [x, y]):
+            raise RuntimeError("click target moved or was obscured before it could be clicked")
+        emphasize(self.page, bounds)
+        time.sleep(0.14)
+        run(["xdotool", "click", "1"], env=self.env)
+        time.sleep(0.32)
+
+
+def emphasize(page, bounds):
+    page.evaluate("""({x, y, width, height}) => {
+        const outline = document.createElement('div');
+        outline.setAttribute('aria-hidden', 'true');
+        const left = Math.max(2, x - 5);
+        const top = Math.max(2, y - 4);
+        Object.assign(outline.style, {
+            position: 'fixed', pointerEvents: 'none', zIndex: '2147483647', boxSizing: 'border-box',
+            left: `${left}px`, top: `${top}px`, width: `${Math.min(innerWidth - left - 2, width + 10)}px`,
+            height: `${Math.min(innerHeight - top - 2, height + 8)}px`,
+            border: '2px solid #ff4d56', borderRadius: '6px',
+            boxShadow: '0 0 0 1px #321217, 0 0 9px #ff4d5680'
+        });
+        document.documentElement.append(outline);
+        outline.animate([{opacity: 1}, {opacity: 1, offset: 0.63}, {opacity: 0}],
+                        {duration: 950, easing: 'ease-out'}).finished.then(() => outline.remove());
+    }""", bounds)
+
+
+def action(item, env, page, pointer):
     key(env, "ctrl+p")
-    time.sleep(0.3)
-    run(["xdotool", "type", "--clearmodifiers", "--delay", "6", "--", item["path"]], env=env)
-    time.sleep(0.5)
+    time.sleep(0.26)
+    type_text(item["path"], env)
+    time.sleep(0.4)
     key(env, "Return")
-    time.sleep(0.6)
+    time.sleep(0.42)
+    focus = page.locator(".editor-group-container.active .tab.active").first
     if item["type"] == "find_text":
         key(env, "ctrl+f")
-        run(["xdotool", "type", "--clearmodifiers", "--delay", "6", "--", item["text"]], env=env)
-        time.sleep(0.4)
-        key(env, "Escape")
+        time.sleep(0.24)
+        type_text(item["text"], env)
+        time.sleep(0.42)
+        focus = page.locator(".monaco-editor.focused .currentFindMatch, .editor-group-container.active .currentFindMatch").first
     elif item["type"] == "goto_line":
         key(env, "ctrl+g")
-        run(["xdotool", "type", "--", str(item["line"])], env=env)
+        time.sleep(0.24)
+        type_text(str(item["line"]), env)
+        time.sleep(0.22)
         key(env, "Return")
+        focus = page.locator(".editor-group-container.active .view-overlays .current-line").first
     elif item["type"] == "scroll_down":
+        editor = page.locator(".editor-group-container.active .monaco-editor").first
+        if editor.is_visible() and (bounds := editor.bounding_box()):
+            pointer.move(bounds)
         key(env, "Page_Down")
+        return
+    time.sleep(0.22)
+    if focus.is_visible() and (bounds := focus.bounding_box()) and bounds["width"] > 1:
+        pointer.move(bounds)
+        emphasize(page, bounds)
+    if item["type"] == "find_text":
+        time.sleep(0.35)
+        key(env, "Escape")
+
+
+def fullscreen_editor(page, env, pid):
+    # Match the editor's X11 window by PID and ask Openbox to remove its borders and
+    # fill the capture. The workbench then maps CSS pixels to X11 with devicePixelRatio.
+    window = None
+    for _ in range(50):
+        if window is None:
+            windows = subprocess.check_output(["wmctrl", "-lp"], env=env, text=True)
+            for entry in windows.splitlines():
+                window_id, _, owner, _ = entry.split(maxsplit=3)
+                if owner == str(pid):
+                    window = window_id
+                    run(["wmctrl", "-i", "-r", window, "-b", "add,fullscreen"], env=env)
+                    run(["wmctrl", "-i", "-a", window], env=env)
+                    break
+        width, height, scale = page.evaluate("[innerWidth, innerHeight, devicePixelRatio]")
+        if window and abs(width * scale - WIDTH) <= 2 and abs(height * scale - HEIGHT) <= 2:
+            return
+        time.sleep(0.1)
+    raise RuntimeError(f"editor did not fill the capture (viewport {width}x{height} at {scale:g}, X11 window {window})")
 
 
 @contextmanager
 def desktop(editor_dir, binary, flags, workspace, scratch):
     from playwright.sync_api import Error, sync_playwright
 
-    env = {**os.environ, "DISPLAY": ":88"}
+    env = {**os.environ, "DISPLAY": ":88", "XCURSOR_SIZE": "32"}
     with (scratch / "editor.log").open("w+b") as log:
-        xvfb = subprocess.Popen(["Xvfb", ":88", "-screen", "0", "1280x720x24", "-nolisten", "tcp"],
+        xvfb = subprocess.Popen(["Xvfb", env["DISPLAY"], "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp"],
                                 env=env, stdout=log, stderr=log)
         processes = [xvfb]
         try:
@@ -109,6 +224,7 @@ def desktop(editor_dir, binary, flags, workspace, scratch):
                             page.locator(".monaco-workbench").wait_for(state="visible", timeout=3000)
                         except Error:
                             continue
+                        fullscreen_editor(page, env, editor.pid)
                         yield env, page
                         return
                     browser.close()
@@ -193,7 +309,8 @@ def write_settings(scratch):
     settings.parent.mkdir(parents=True)
     settings.write_text(json.dumps({
         "security.workspace.trust.enabled": False, "workbench.startupEditor": "none",
-        "editor.minimap.enabled": False, "extensions.autoUpdate": False,
+        "editor.minimap.enabled": False, "editor.fontSize": 16, "window.zoomLevel": 1,
+        "extensions.autoUpdate": False,
         "extensions.autoCheckUpdates": False, "extensions.ignoreRecommendations": True,
         "update.mode": "none", "telemetry.telemetryLevel": "off",
     }))
@@ -281,37 +398,60 @@ def wait_capture(recorder, progress):
     raise RuntimeError("screen capture did not produce a frame")
 
 
-def walkthrough_opening(scratch, title):
+def narration_filter(duration):
+    delay_ms = round(NARRATION_LEAD * 1000)
+    return ("aformat=channel_layouts=mono,loudnorm=I=-16:TP=-2:LRA=7,"
+            "aformat=sample_rates=48000:channel_layouts=mono,"
+            f"adelay={delay_ms}:all=1,apad,atrim=duration={duration:.3f}")
+
+
+def opening_card(scratch, title, caption, pronunciations=None):
     title = " ".join(title.split())
     if not any(character.isalnum() for character in title):
-        title = "Source changes"
+        title = "Demo"
     if len(title) > 104:
         title = f"{title[:103].rstrip()}…"
     (scratch / "opening-title.txt").write_text(textwrap.fill(title, width=30), encoding="utf-8")
     wav = scratch / "opening.wav"
-    narration_duration = synthesize_narration(title, wav)
-    duration = max(5, narration_duration + 0.35 + 2)
+    narration_duration = synthesize_narration(spoken_narration(title, pronunciations), wav)
+    duration = max(5, narration_duration + NARRATION_LEAD + 2)
     opening = scratch / "opening.webm"
     filters = (
-        "drawbox=x=64:y=96:w=1152:h=528:color=0x14243B:t=fill,"
-        "drawbox=x=64:y=96:w=5:h=528:color=0x5EEAD4:t=fill,"
-        "drawtext=font=monospace:text=SOURCE WALKTHROUGH:fontsize=25:fontcolor=0x5EEAD4:x=122:y=150,"
+        "drawbox=x=108:y=142:w=1704:h=796:color=0x14243B:t=fill,"
+        "drawbox=x=108:y=142:w=7:h=796:color=0x5EEAD4:t=fill,"
+        f"drawtext=font=monospace:text={caption}:fontsize=32:fontcolor=0x5EEAD4:x=185:y=226,"
         "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf:"
-        "textfile=opening-title.txt:expansion=none:fontsize=56:line_spacing=12:"
-        "fontcolor=0xF1F5F9:x=120:y=(h-text_h)/2"
+        "textfile=opening-title.txt:expansion=none:fontsize=74:line_spacing=16:"
+        "fontcolor=0xF1F5F9:x=180:y=(h-text_h)/2"
     )
     run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
-         "-i", "color=c=0x0B1526:s=1280x720:r=15", "-i", str(wav),
-         "-vf", filters, "-af", "adelay=350:all=1,apad", "-t", f"{duration:.3f}",
-         "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "6", "-threads", "2",
-         "-c:a", "libopus", "-b:a", "64k", str(opening)], cwd=scratch)
+         "-i", f"color=c=0x0B1526:s={WIDTH}x{HEIGHT}:r={FPS}", "-i", str(wav),
+         "-vf", filters, "-af", narration_filter(duration), "-t", f"{duration:.3f}",
+         *VIDEO_OPTIONS, *AUDIO_OPTIONS, str(opening)], cwd=scratch)
     return opening
 
 
-def record_scenes(scenes, env, scratch, output, perform, opening=None, after_capture=None, pronunciations=None):
+def closing_pullback(raw, scratch):
+    frame = scratch / "closing-frame.png"
+    run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-sseof", "-0.4", "-i", str(raw),
+         "-vf", "reverse", "-frames:v", "1", "-threads", "1", "-update", "1", str(frame)])
+    closing = scratch / "closing.webm"
+    frames = 72
+    # Pad the still before zooming so the entire desktop pulls back into the frame.
+    progress = "min(on/48,1)"
+    filters = (f"pad={WIDTH * 5 // 4}:{HEIGHT * 5 // 4}:(ow-iw)/2:(oh-ih)/2:color=0x0B1526,"
+               f"zoompan=z='1.25-0.125*(1-cos(PI*{progress}))':x='(iw-iw/zoom)/2':"
+               f"y='(ih-ih/zoom)/2':d={frames}:s={WIDTH}x{HEIGHT}:fps={FPS},fade=t=out:s=58:n=13")
+    run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(frame),
+         "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-vf", filters, "-t", f"{frames / FPS:.3f}",
+         *VIDEO_OPTIONS, *AUDIO_OPTIONS, str(closing)])
+    return closing
+
+
+def record_scenes(scenes, env, scratch, output, perform, opening, after_capture=None, pronunciations=None):
     tmp = scratch / "scenes"
     tmp.mkdir()
-    parts = [opening] if opening else []
+    parts = [opening]
     for i, scene in enumerate(scenes):
         wav = tmp / f"{i}.wav"
         narration = spoken_narration(scene["narration"], pronunciations)
@@ -320,17 +460,16 @@ def record_scenes(scenes, env, scratch, output, perform, opening=None, after_cap
         raw = tmp / f"{i}-video.webm"
         progress = tmp / f"{i}-capture.txt"
         ff = subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "x11grab",
-                               "-draw_mouse", "1", "-framerate", "15", "-video_size", "1280x720",
-                               "-i", ":88", "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "6",
-                               "-threads", "2", "-progress", str(progress),
+                               "-draw_mouse", "1", "-framerate", str(FPS), "-video_size", f"{WIDTH}x{HEIGHT}",
+                               "-i", env["DISPLAY"], *VIDEO_OPTIONS, "-stats_period", "0.1", "-progress", str(progress),
                                "-an", str(raw)], env=env, stdin=subprocess.PIPE)
         try:
             wait_capture(ff, progress)
             start = time.monotonic()
             time.sleep(0.25)
             perform(i, scene)
-            remaining = audio_duration + pause_after - (time.monotonic() - start)
-            time.sleep(max(0.8, remaining))
+            remaining = NARRATION_LEAD + audio_duration + pause_after - (time.monotonic() - start)
+            time.sleep(max(1, remaining))
         finally:
             try:
                 ff.communicate(input=b"q", timeout=20)
@@ -343,17 +482,17 @@ def record_scenes(scenes, env, scratch, output, perform, opening=None, after_cap
         if after_capture:
             after_capture(i, scene)
         length = seconds(raw)
-        duration = max(length, audio_duration + scene.get("pauseAfter", 0.25))
+        duration = max(length, NARRATION_LEAD + audio_duration + pause_after)
         video_options = ["-c:v", "copy"]
         if duration > length:
             padding = duration - length
-            video_options = ["-vf", f"tpad=stop_mode=clone:stop_duration={padding:.3f}",
-                             "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "6", "-threads", "2"]
+            video_options = ["-vf", f"tpad=stop_mode=clone:stop_duration={padding:.3f}", *VIDEO_OPTIONS]
         part = tmp / f"{i}.webm"
         run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(raw), "-i", str(wav),
-             "-filter_complex", f"[1:a]apad,atrim=duration={duration:.3f}[a]", "-map", "0:v:0", "-map", "[a]",
-             *video_options, "-c:a", "libopus", "-b:a", "64k", "-t", f"{duration:.3f}", str(part)], env=env)
+             "-map", "0:v:0", "-map", "1:a:0", "-af", narration_filter(duration),
+             *video_options, *AUDIO_OPTIONS, "-t", f"{duration:.3f}", str(part)], env=env)
         parts.append(part)
+    parts.append(closing_pullback(raw, scratch))
     listing = tmp / "concat.txt"
     listing.write_text("".join(f"file '{p}'\n" for p in parts))
     run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0",
@@ -374,11 +513,12 @@ def walkthrough(scratch, workspace, script, output):
             raise ValueError("unsupported source walkthrough action")
         workspace_file(workspace, scene["action"]["path"])
     write_settings(scratch)
-    opening = walkthrough_opening(scratch, script.get("title", ""))
+    opening = opening_card(scratch, script.get("title") or "Source changes", "SOURCE WALKTHROUGH")
     flags = ["--no-sandbox", "--disable-updates", "--disable-extensions",
              f"--user-data-dir={scratch / 'profile'}", f"--extensions-dir={scratch / 'extensions'}"]
     with desktop(Path("/opt/codium"), "codium", flags, workspace, scratch) as (env, page):
-        record_scenes(scenes, env, scratch, output, lambda _, scene: action(scene["action"], env), opening=opening)
+        pointer = DesktopPointer(env, page)
+        record_scenes(scenes, env, scratch, output, lambda _, scene: action(scene["action"], env, page, pointer), opening)
 
 
 def wait_probe(path, description, timeout=30, *, while_pending=None):
@@ -424,9 +564,15 @@ def record_extension(inputs, scratch, workspace, script, output):
             scene["file"] = str(workspace_file(workspace, scene["file"]))
 
     probe = configure_probe(scratch, flags, identifier, version, scenes)
+    pronunciations = script.get("pronunciations")
+    display_name = manifest.get("displayName")
+    if not isinstance(display_name, str) or not display_name.strip():
+        display_name = manifest["name"]
+    opening = opening_card(scratch, script.get("title") or display_name, "VS CODE EXTENSION DEMO", pronunciations)
     print(f"Recording {identifier}@{version} in Microsoft VS Code {editor_version}", flush=True)
     with desktop(editor, "code", flags, workspace, scratch) as (env, page):
         wait_probe(probe / "ready.json", f"activation of {identifier}@{version}", timeout=90)
+        pointer = DesktopPointer(env, page)
         quick_input = page.locator(".quick-input-widget").filter(visible=True)
         quick_list = quick_input.locator(".quick-input-list").filter(visible=True)
 
@@ -444,8 +590,8 @@ def record_extension(inputs, scratch, workspace, script, output):
             if quick_list.count():
                 bounds = quick_list.first.bounding_box(timeout=100)
                 if bounds:
-                    page.mouse.move(bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2)
-                    page.mouse.wheel(0, int(bounds["height"] / 2))
+                    pointer.move(bounds)
+                    run(["xdotool", "click", "5"], env=env)
             return False
 
         def perform(index, scene):
@@ -454,16 +600,26 @@ def record_extension(inputs, scratch, workspace, script, output):
             expected = page.get_by_text(scene["expected"], exact=True).filter(visible=True)
             if expected.count():
                 raise RuntimeError(f"scene {index + 1}: expected text was already visible before the command")
-            pointer(env)
             (probe / f"run-{index}").touch()
+            if entry := scene.get("input"):
+                field = quick_input.locator("input[type=text], input:not([type])").filter(visible=True).first
+                pointer.click(field)
+                key(env, "ctrl+a")
+                type_text(entry["text"], env)
+                time.sleep(0.35)
+                if entry.get("submit"):
+                    key(env, "Return")
             for label in scene.get("clicks", []):
-                page.get_by_text(label, exact=True).filter(visible=True).click(timeout=15000)
+                pointer.click(page.get_by_text(label, exact=True).filter(visible=True))
             wait_probe(probe / f"done-{index}.json", command_description(index, scene),
                        while_pending=lambda: reveal_picker_label(scene))
             try:
                 expect(expected.first).to_be_in_viewport(timeout=15000)
             except AssertionError as exc:
                 raise RuntimeError(f"scene {index + 1}: expected visible text {scene['expected']!r}") from exc
+            if bounds := expected.first.bounding_box(timeout=1500):
+                pointer.move(bounds)
+                emphasize(page, bounds)
 
         def finish_command(index, scene):
             done = probe / f"done-{index}.json"
@@ -473,8 +629,8 @@ def record_extension(inputs, scratch, workspace, script, output):
                 key(env, "Escape")
             wait_probe(done, command_description(index, scene))
 
-        record_scenes(scenes, env, scratch, output, perform, after_capture=finish_command,
-                      pronunciations=script.get("pronunciations"))
+        record_scenes(scenes, env, scratch, output, perform, opening, after_capture=finish_command,
+                      pronunciations=pronunciations)
         (probe / "finished").touch()
 
 

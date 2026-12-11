@@ -1,11 +1,12 @@
 import io
 import os
 from pathlib import Path
+import runpy
 import sys
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -32,7 +33,7 @@ class RendererInputTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             scratch = Path(temp)
             title = "Make  the storyboard review clearer"
-            self.assertEqual(renderer.walkthrough_opening(scratch, title), scratch / "opening.webm")
+            self.assertEqual(renderer.opening_card(scratch, title, "SOURCE WALKTHROUGH"), scratch / "opening.webm")
             synthesize.assert_called_once_with("Make the storyboard review clearer", scratch / "opening.wav")
             rendered_title = (scratch / "opening-title.txt").read_text(encoding="utf-8")
             self.assertEqual(rendered_title, "Make the storyboard review\nclearer")
@@ -44,9 +45,39 @@ class RendererInputTests(unittest.TestCase):
     @patch("renderer.run")
     def test_editor_input_uses_private_display(self, run, sleep):
         env = {**os.environ, "DISPLAY": ":88"}
-        renderer.action({"type": "find_text", "path": "example.py", "text": "needle"}, env)
+        page = Mock()
+        page.locator.return_value.first.is_visible.return_value = False
+        renderer.action({"type": "find_text", "path": "example.py", "text": "needle"}, env, page, Mock())
         self.assertTrue(run.called)
         self.assertTrue(all(call.kwargs.get("env") is env for call in run.call_args_list))
+        typed = [call.args[0] for call in run.call_args_list if call.args[0][1] == "type"]
+        self.assertEqual("".join(command[-1] for command in typed), "example.pyneedle")
+        self.assertTrue(all(int(command[4]) >= 40 for command in typed))
+
+    @patch("renderer.time.sleep")
+    @patch("renderer.run")
+    def test_native_click_moves_to_the_scaled_target(self, run, sleep):
+        page, target = Mock(), Mock()
+        page.evaluate.side_effect = [1.25, None]
+        target.bounding_box.return_value = {"x": 400, "y": 160, "width": 80, "height": 32}
+        pointer = renderer.DesktopPointer({"DISPLAY": ":88"}, page)
+        pointer.click(target)
+        target.click.assert_called_once_with(trial=True, timeout=15000)
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertGreater(len(commands), 10)
+        self.assertEqual(commands[-2:], [["xdotool", "mousemove", "550", "220"], ["xdotool", "click", "1"]])
+        self.assertIn("#ff4d56", page.evaluate.call_args.args[0])
+
+    def test_recording_input_cannot_encode_control_keys(self):
+        cli = runpy.run_path(str(Path(renderer.__file__).with_name("demo")))
+        scenario = {"version": 1, "title": "Greeting demo", "scenes": [{
+            "command": "demo.open", "expected": "Greeting", "narration": "Open the greeting.",
+            "input": {"text": "greeting", "submit": True},
+        }]}
+        self.assertEqual(cli["validate_recording"](scenario), scenario)
+        scenario["scenes"][0]["input"]["text"] = "greeting\n"
+        with self.assertRaisesRegex(cli["DemoError"], "single-line text"):
+            cli["validate_recording"](scenario)
 
     def test_archive_rejects_paths_outside_the_workspace(self):
         data = io.BytesIO()

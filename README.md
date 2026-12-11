@@ -2,6 +2,8 @@
 
 Record a reviewed, narrated WebM of a VSIX running in Microsoft VS Code. The renderer installs the selected build in a fresh profile, activates it, and records its actual UI on a private Linux desktop. Git-based source walkthroughs are available through `plan` and `render`.
 
+Both modes produce 1920 × 1080 video at 30 fps with loudness-normalized Opus narration. Recordings open with a spoken title and close by pulling back from the final screen before fading out. The cursor moves to visible targets, brief red outlines mark clicks and results, and typed text appears at a readable pace.
+
 ## Start on Linux, macOS, or Windows
 
 Install Git and Python 3.10 or later. Use rootless Podman or Docker on Linux. On macOS and Windows, start Docker Desktop in Linux container mode. Run the CLI from your usual terminal. The renderer and all VSIX binaries run as Linux amd64. On Apple Silicon, use Docker Desktop's Apple Virtualization framework with Rosetta for amd64 containers. [Docker Desktop settings](https://docs.docker.com/desktop/settings-and-maintenance/settings/)
@@ -42,6 +44,7 @@ Create a reviewed scenario JSON. Use command or view IDs from the primary extens
 ```json
 {
   "version": 1,
+  "title": "Summarize an active file",
   "scenes": [
     {
       "file": "sample.txt",
@@ -55,6 +58,8 @@ Create a reviewed scenario JSON. Use command or view IDs from the primary extens
 ```
 
 A scene runs one command with no arguments. Use a contributed command ID, `workbench.view.extension.<container-id>` to open a contributed view container, or `<view-id>.focus` to focus a contributed view. A scene can open a workspace file first and click up to five uniquely visible text labels in order. The recorder requires the expected text to become visible in the VS Code workbench after the command. Use one to six scenes. Choose distinct results when consecutive scenes keep previous text on screen. Workbench notifications, Quick Picks, and dialogs work with these actions. Features whose output is inside a webview, terminal, custom canvas, or native file picker may require a different scenario.
+
+The opening title defaults to the extension's display name. Set the optional `title` to a single line of up to 104 characters to describe the task. If the command opens a VS Code Quick Pick or Input Box, add `"input": {"text": "summary"}` to type into it before the scene's clicks. Add `"submit": true` inside `input` to press Enter after typing. Use fixture text because it appears on screen.
 
 Set `pauseAfter` on a scene to hold its view for up to 15 seconds after the narration. A top-level `pronunciations` object maps case-sensitive whole words to spoken spellings, for example `{"CMSIS": "see am sees"}`. The renderer applies these spellings when synthesizing narration.
 
@@ -141,7 +146,7 @@ python3 -m unittest discover -s tests -v
 ./smoke.py --vscode /path/to/VSCode-linux-x64.tar.gz
 ```
 
-Run the last command after building the renderer. It checks source narration, moving cursor frames, a standalone tool, and a real VSIX command that reads the exported fixture and displays an observable result. Omit `--vscode` to let the CLI acquire the editor. The release workflow uses a matching version tag, tests the renderer and packaged CLI, publishes the digest-pinned renderer, and ships corresponding Debian sources separately. Microsoft VS Code is downloaded separately and is not redistributed with demo creator.
+Run the last command after building the renderer. It checks the media streams, opening and ending, a standalone tool, and real keyboard and click input against a VSIX that reads the exported fixture and displays an observable result. Omit `--vscode` to let the CLI acquire the editor. The release workflow uses a matching version tag, tests the renderer and packaged CLI, publishes the digest-pinned renderer, and ships corresponding Debian sources separately. Microsoft VS Code is downloaded separately and is not redistributed with demo creator.
 
 ## License
 

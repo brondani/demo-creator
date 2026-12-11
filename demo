@@ -20,7 +20,7 @@ import uuid
 import zipfile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "0.2.3+dev"
+VERSION = "0.2.4+dev"
 IMAGE = "localhost/demo-creator:2"
 PREFLIGHT_IMAGE = ("docker.io/library/busybox@sha256:"
                    "73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662")
@@ -588,9 +588,13 @@ def load_storyboard(path):
 
 
 def validate_recording(data):
-    if (not isinstance(data, dict) or set(data) - {"pronunciations"} != {"version", "scenes"} or
+    if (not isinstance(data, dict) or set(data) - {"pronunciations", "title"} != {"version", "scenes"} or
             type(data["version"]) is not int or data["version"] != 1):
         raise DemoError("recording script must contain version 1 and scenes")
+    if "title" in data:
+        title = data["title"]
+        if not isinstance(title, str) or not 1 <= len(title.strip()) <= 104 or not title.isprintable():
+            raise DemoError("title must be a single line of up to 104 characters")
     pronunciations = data.get("pronunciations", {})
     if (not isinstance(pronunciations, dict) or len(pronunciations) > 32 or
             not all(isinstance(word, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,31}", word)
@@ -602,7 +606,7 @@ def validate_recording(data):
         raise DemoError("recording script needs one to six scenes")
     for i, scene in enumerate(scenes, 1):
         if (not isinstance(scene, dict) or not {"command", "narration", "expected"} <= set(scene)
-                or not set(scene) <= {"file", "command", "clicks", "narration", "expected", "pauseAfter"}):
+                or not set(scene) <= {"file", "command", "clicks", "input", "narration", "expected", "pauseAfter"}):
             raise DemoError(f"scene {i}: invalid fields")
         for field, maximum in (("command", 200), ("narration", 500), ("expected", 200)):
             value = scene[field]
@@ -616,6 +620,12 @@ def validate_recording(data):
         if (not isinstance(clicks, list) or len(clicks) > 5
                 or not all(isinstance(text, str) and 1 <= len(text.strip()) <= 200 for text in clicks)):
             raise DemoError(f"scene {i}: clicks must be a list of up to five exact text labels")
+        if "input" in scene:
+            entry = scene["input"]
+            if (not isinstance(entry, dict) or not {"text"} <= set(entry) <= {"text", "submit"}
+                    or not isinstance(entry["text"], str) or not 1 <= len(entry["text"].strip()) <= 160
+                    or not entry["text"].isprintable() or type(entry.get("submit", False)) is not bool):
+                raise DemoError(f"scene {i}: input needs single-line text up to 160 characters and an optional boolean submit")
     return data
 
 

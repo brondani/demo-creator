@@ -65,12 +65,13 @@ def smoke_artifact(demo, root, repo, vscode):
     result = cmd([str(demo), "prepare", *args])
     assert "Activated demotest.fixture@1.2.3 in isolated VS Code " in result.stdout, result.stdout
     storyboard = root / "record.json"
-    storyboard.write_text(json.dumps({"version": 1, "scenes": [{
+    storyboard.write_text(json.dumps({"version": 1, "title": "Committed greeting", "scenes": [{
         "file": "greeting.txt", "command": "demotest.showGreeting",
         "narration": "The extension first offers to show the greeting.",
         "expected": "Show the committed greeting",
     }, {
         "file": "greeting.txt", "command": "demotest.showGreeting",
+        "input": {"text": "committed"},
         "clicks": ["Show the committed greeting"],
         "narration": "The extension reads the committed text and displays the greeting.",
         "expected": "The demo fixture worked for the committed workspace.",
@@ -191,21 +192,24 @@ open(out,'w').write(json.dumps(data))
         for video in (output, behavior):
             info = json.loads(media("ffprobe", "-v", "error", "-show_streams", "-of", "json", "-",
                                     video=video).stdout)
-            codecs = {stream["codec_type"]: stream["codec_name"] for stream in info["streams"]}
-            assert codecs.get("video") == "vp9" and codecs.get("audio") == "opus", codecs
+            streams = {stream["codec_type"]: stream for stream in info["streams"]}
+            video_stream, audio_stream = streams["video"], streams["audio"]
+            assert (video_stream["codec_name"], video_stream["width"], video_stream["height"],
+                    video_stream["r_frame_rate"]) == ("vp9", 1920, 1080, "30/1"), video_stream
+            assert (audio_stream["codec_name"], audio_stream["sample_rate"]) == ("opus", "48000"), audio_stream
         pcm = media("ffmpeg", "-v", "error", "-i", "-", "-vn", "-f", "s16le", "-ac", "1", "-", binary=True).stdout
         assert any(pcm[i:i+2] != b"\0\0" for i in range(0, len(pcm), 2)), "audio is silent"
-        def sample_frame(at):
+        def sample_frame(at, video=output):
             return media("ffmpeg", "-v", "error", "-i", "-", "-ss", at, "-frames:v", "1",
-                         "-vf", "scale=160:90,format=gray", "-f", "rawvideo", "-", binary=True).stdout
+                         "-vf", "scale=160:90,format=gray", "-f", "rawvideo", "-", binary=True, video=video).stdout
         first_frame = sample_frame("0.2")
         last_title_frame = sample_frame("4.8")
         assert len(first_frame) == len(last_title_frame) == 160 * 90
         average_change = sum(abs(a - b) for a, b in zip(first_frame, last_title_frame)) / len(first_frame)
         assert average_change < 1, "title card did not hold"
         frames = media("ffmpeg", "-v", "error", "-i", "-", "-ss", "5", "-t", "6",
-                       "-vf", "crop=540:110:80:180,format=gray", "-f", "rawvideo", "-", binary=True).stdout
-        frame_size = 540 * 110
+                       "-vf", "scale=480:270,format=gray", "-f", "rawvideo", "-", binary=True).stdout
+        frame_size = 480 * 270
         images = [frames[i:i+frame_size] for i in range(0, len(frames), frame_size) if len(frames[i:i+frame_size]) == frame_size]
         assert len(images) >= 3 and len(set(images)) >= 3, "cursor motion was not visible in recorded frames"
         # The manually edited narration must determine scene duration.
@@ -215,11 +219,14 @@ open(out,'w').write(json.dumps(data))
             "from pathlib import Path; import sys; from renderer import synthesize_narration; "
             "print(synthesize_narration(sys.argv[1], Path('/tmp/edited.wav')))", edited]).stdout)
         duration = float(media("ffprobe", *duration_args, "-").stdout)
+        behavior_duration = float(media("ffprobe", *duration_args, "-", video=behavior).stdout)
+        end_frame = sample_frame(str(behavior_duration - 0.06), behavior)
+        assert len(end_frame) == 160 * 90 and sum(end_frame) / len(end_frame) < 14, "ending did not fade out"
         leftovers = cmd([engine, "ps", "-aq", "--filter", "label=org.demo-creator.temporary=true"]).stdout
         assert not leftovers.strip(), f"temporary demo job containers remain: {leftovers}"
         # Pocket TTS samples its output, so a second synthesis can vary in duration.
         assert duration >= 0.9 * expected_duration, "reviewed narration appears to have been cut off"
-        print("PASS: title card holds before editor capture; VP9 video, Opus narration, moving cursor")
+        print("PASS: 1080p30 capture, normalized Opus narration, opening title and closing fade")
     return 0
 
 
