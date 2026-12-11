@@ -2,7 +2,7 @@
 
 Record a reviewed, narrated WebM of a VSIX running in Microsoft VS Code. The renderer installs the selected build in a fresh profile, activates it, and records its actual UI on a private Linux desktop. Git-based source walkthroughs are available through `plan` and `render`.
 
-Both modes produce 1920 × 1080 video at 30 fps with loudness-normalized Opus narration. Recordings open with a spoken title and close by pulling back from the final screen before fading out. The cursor moves to visible targets, brief red outlines mark clicks and results, and typed text appears at a readable pace.
+Both modes produce 1920 × 1080 video at 30 fps with Opus narration. The renderer measures the spoken title and each scene separately, targets −16 LUFS for each, and limits peaks before adding the pauses. Recordings open with a spoken title and close by pulling back from the final screen before fading out. The cursor moves to visible targets, brief red outlines mark clicks and results, and typed text appears at a readable pace.
 
 ## Start on Linux, macOS, or Windows
 

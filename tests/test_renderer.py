@@ -28,18 +28,36 @@ class RendererInputTests(unittest.TestCase):
                          {"demo.open", "workbench.view.extension.demo", "demo.items.focus"})
 
     @patch("renderer.run")
+    @patch("renderer.narration_filter", return_value="fixture-audio-filter")
     @patch("renderer.synthesize_narration", return_value=4.5)
-    def test_walkthrough_opening_holds_after_spoken_title(self, synthesize, run):
+    def test_walkthrough_opening_holds_after_spoken_title(self, synthesize, narration_filter, run):
         with tempfile.TemporaryDirectory() as temp:
             scratch = Path(temp)
             title = "Make  the storyboard review clearer"
             self.assertEqual(renderer.opening_card(scratch, title, "SOURCE WALKTHROUGH"), scratch / "opening.webm")
             synthesize.assert_called_once_with("Make the storyboard review clearer", scratch / "opening.wav")
+            narration_filter.assert_called_once_with(scratch / "opening.wav", 6.85)
             rendered_title = (scratch / "opening-title.txt").read_text(encoding="utf-8")
             self.assertEqual(rendered_title, "Make the storyboard review\nclearer")
             command = run.call_args.args[0]
             self.assertEqual(command[command.index("-t") + 1], "6.850")
             self.assertIn("textfile=opening-title.txt:expansion=none", command[command.index("-vf") + 1])
+
+    @patch("renderer.run")
+    def test_narration_applies_gain_from_input_loudness(self, run):
+        run.return_value.stderr = 'ffmpeg output\n{"input_i": "-21.31", "output_i": "-30.95"}\n'
+        wav = Path("title.wav")
+        filters = renderer.narration_filter(wav, 5)
+        self.assertIn("volume=5.31dB", filters)
+        self.assertIn("alimiter=limit=0.794328", filters)
+        self.assertIn("latency=true", filters)
+        self.assertTrue(filters.endswith("adelay=350:all=1,apad,atrim=duration=5.000"))
+        self.assertIn("loudnorm=print_format=json", " ".join(run.call_args.args[0]))
+
+    @patch("renderer.run")
+    def test_silent_narration_uses_neutral_gain(self, run):
+        run.return_value.stderr = '{"input_i": "-inf"}'
+        self.assertIn("volume=0.00dB", renderer.narration_filter(Path("silence.wav"), 5))
 
     @patch("renderer.time.sleep")
     @patch("renderer.run")

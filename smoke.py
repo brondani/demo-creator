@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -65,7 +66,7 @@ def smoke_artifact(demo, root, repo, vscode):
     result = cmd([str(demo), "prepare", *args])
     assert "Activated demotest.fixture@1.2.3 in isolated VS Code " in result.stdout, result.stdout
     storyboard = root / "record.json"
-    storyboard.write_text(json.dumps({"version": 1, "title": "Committed greeting", "scenes": [{
+    storyboard.write_text(json.dumps({"version": 1, "title": "Demo", "scenes": [{
         "file": "greeting.txt", "command": "demotest.showGreeting",
         "narration": "The extension first offers to show the greeting.",
         "expected": "Show the committed greeting",
@@ -199,6 +200,17 @@ open(out,'w').write(json.dumps(data))
             assert (audio_stream["codec_name"], audio_stream["sample_rate"]) == ("opus", "48000"), audio_stream
         pcm = media("ffmpeg", "-v", "error", "-i", "-", "-vn", "-f", "s16le", "-ac", "1", "-", binary=True).stdout
         assert any(pcm[i:i+2] != b"\0\0" for i in range(0, len(pcm), 2)), "audio is silent"
+
+        def narration_loudness(start, end):
+            filters = f"atrim=start={start}:end={end},asetpts=PTS-STARTPTS,loudnorm=print_format=json"
+            measured = media("ffmpeg", "-hide_banner", "-nostats", "-i", "-", "-vn", "-af",
+                             filters, "-f", "null", "-", video=behavior).stderr
+            return float(json.loads(re.search(r'\{\s*"input_i".*?\}', measured, re.DOTALL).group())["input_i"])
+
+        title_loudness, scene_loudness = narration_loudness(0, 5), narration_loudness(5, 9.5)
+        assert abs(title_loudness + 16) < 2 and abs(title_loudness - scene_loudness) < 2, (
+            f"short title at {title_loudness:.1f} LUFS differs from scene narration at {scene_loudness:.1f} LUFS"
+        )
         def sample_frame(at, video=output):
             return media("ffmpeg", "-v", "error", "-i", "-", "-ss", at, "-frames:v", "1",
                          "-vf", "scale=160:90,format=gray", "-f", "rawvideo", "-", binary=True, video=video).stdout
@@ -226,7 +238,7 @@ open(out,'w').write(json.dumps(data))
         assert not leftovers.strip(), f"temporary demo job containers remain: {leftovers}"
         # Pocket TTS samples its output, so a second synthesis can vary in duration.
         assert duration >= 0.9 * expected_duration, "reviewed narration appears to have been cut off"
-        print("PASS: 1080p30 capture, normalized Opus narration, opening title and closing fade")
+        print(f"PASS: 1080p30 capture, title at {title_loudness:.1f} LUFS and scene at {scene_loudness:.1f} LUFS, closing fade")
     return 0
 
 

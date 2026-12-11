@@ -21,6 +21,8 @@ VIDEO_OPTIONS = ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "6"
                  "-pix_fmt", "yuv420p"]
 AUDIO_OPTIONS = ["-c:a", "libopus", "-b:a", "96k", "-ar", "48000", "-ac", "1"]
 NARRATION_LEAD = 0.35
+NARRATION_TARGET_LUFS = -16.0
+NARRATION_PEAK_DB = -2.0
 
 
 def run(args, **kw):
@@ -398,10 +400,21 @@ def wait_capture(recorder, progress):
     raise RuntimeError("screen capture did not produce a frame")
 
 
-def narration_filter(duration):
+def narration_filter(wav, duration, env=None):
+    # Measure the speech before the lead and hold are added. The single-pass
+    # loudnorm output can unexpectedly attenuate clips shorter than three seconds.
+    measurement = run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(wav), "-vn", "-af",
+                       "aformat=channel_layouts=mono,apad=whole_dur=0.5,loudnorm=print_format=json",
+                       "-f", "null", "-"], capture_output=True, text=True, env=env)
+    stats = re.search(r'\{\s*"input_i".*?\}', measurement.stderr, re.DOTALL)
+    if not stats:
+        raise RuntimeError(f"could not measure narration loudness in {wav.name}")
+    loudness = float(json.loads(stats.group())["input_i"])
+    gain = NARRATION_TARGET_LUFS - loudness if math.isfinite(loudness) else 0
+    peak = 10 ** (NARRATION_PEAK_DB / 20)
     delay_ms = round(NARRATION_LEAD * 1000)
-    return ("aformat=channel_layouts=mono,loudnorm=I=-16:TP=-2:LRA=7,"
-            "aformat=sample_rates=48000:channel_layouts=mono,"
+    return (f"aformat=channel_layouts=mono,volume={gain:.2f}dB,aresample=192000,"
+            f"alimiter=limit={peak:.6f}:attack=5:release=50:level=false:latency=true,aresample=48000,"
             f"adelay={delay_ms}:all=1,apad,atrim=duration={duration:.3f}")
 
 
@@ -426,7 +439,7 @@ def opening_card(scratch, title, caption, pronunciations=None):
     )
     run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
          "-i", f"color=c=0x0B1526:s={WIDTH}x{HEIGHT}:r={FPS}", "-i", str(wav),
-         "-vf", filters, "-af", narration_filter(duration), "-t", f"{duration:.3f}",
+         "-vf", filters, "-af", narration_filter(wav, duration), "-t", f"{duration:.3f}",
          *VIDEO_OPTIONS, *AUDIO_OPTIONS, str(opening)], cwd=scratch)
     return opening
 
@@ -489,7 +502,7 @@ def record_scenes(scenes, env, scratch, output, perform, opening, after_capture=
             video_options = ["-vf", f"tpad=stop_mode=clone:stop_duration={padding:.3f}", *VIDEO_OPTIONS]
         part = tmp / f"{i}.webm"
         run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(raw), "-i", str(wav),
-             "-map", "0:v:0", "-map", "1:a:0", "-af", narration_filter(duration),
+             "-map", "0:v:0", "-map", "1:a:0", "-af", narration_filter(wav, duration, env),
              *video_options, *AUDIO_OPTIONS, "-t", f"{duration:.3f}", str(part)], env=env)
         parts.append(part)
     parts.append(closing_pullback(raw, scratch))
