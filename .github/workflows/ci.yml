@@ -1,0 +1,130 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      extensions:
+        description: Activate released CMSIS extensions offline
+        type: boolean
+        default: false
+      sources:
+        description: Download and verify the full Debian source bundle
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065b # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Test release packaging and setup
+        run: python -m unittest discover -s tests -v
+      - name: Test planning without a model call
+        if: runner.os == 'Linux'
+        run: ./smoke.py --plan-only
+      - name: Check the Windows launcher
+        if: runner.os == 'Windows'
+        run: .\demo.cmd --version
+  renderer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [docker, podman]
+    env:
+      DEMO_ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Verify the container engine
+        run: ./demo preflight
+      - name: Build renderer
+        run: "$DEMO_ENGINE build --platform linux/amd64 -t localhost/demo-creator:2 -f Containerfile ."
+      - name: Download official VS Code for smoke tests
+        run: |
+          curl -fsSL --retry 3 https://update.code.visualstudio.com/1.109.5/linux-x64/stable -o "$RUNNER_TEMP/vscode.tar.gz"
+          echo "70160103c0dda50f651a37ee27a65a9a64a6938734cf1a0bcd49d83612bdb1a7  $RUNNER_TEMP/vscode.tar.gz" | sha256sum --check
+      - name: Smoke-test source rendering and VSIX recording
+        run: ./smoke.py --vscode "$RUNNER_TEMP/vscode.tar.gz"
+      - name: Set up composite action fixture
+        if: matrix.engine == 'docker'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import smoke
+          smoke.fixture_vsix(Path("fixture.vsix"))
+          PY
+          cat > scenario.json <<'JSON'
+          {
+            "version": 1,
+            "scenes": [{
+              "file": "greeting.txt",
+              "command": "demotest.showGreeting",
+              "clicks": ["Show the committed greeting"],
+              "narration": "The command reads the open file and shows its result.",
+              "expected": "The demo fixture worked for the committed workspace."
+            }]
+          }
+          JSON
+      - name: Upload the fixture VSIX
+        if: matrix.engine == 'docker'
+        id: fixture
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fixture-vsix
+          path: fixture.vsix
+          if-no-files-found: error
+          retention-days: 1
+      - name: Wait for the uploaded fixture to appear in the Actions API
+        if: matrix.engine == 'docker'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.fixture.outputs.artifact-id }}
+        run: |
+          for delay in 1 2 4 8 16; do
+            if gh api --silent "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"; then exit 0; fi
+            sleep "$delay"
+          done
+          gh api --silent "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
+      - name: Test the standalone action
+        if: matrix.engine == 'docker'
+        uses: ./
+        with:
+          script: scenario.json
+          artifact-id: ${{ steps.fixture.outputs.artifact-id }}
+          workspace: tests/fixtures/workspace
+          vscode: ${{ runner.temp }}/vscode.tar.gz
+      - name: Activate released CMSIS extensions offline
+        if: inputs.extensions && matrix.engine == 'podman'
+        run: |
+          ./demo prepare --source https://github.com/Open-CMSIS-Pack/vscode-cmsis-solution/releases/download/v1.74.0/cmsis-csolution-linux-x64-1.74.0.vsix \
+            --sha256 8cd2ea82f77b55f606285a94ed3bccd93746e24979185aad51987ca7e2eb1016 --vscode "$RUNNER_TEMP/vscode.tar.gz"
+          ./demo prepare --source https://github.com/Open-CMSIS-Pack/vscode-cmsis-debugger/releases/download/v1.10.1/vscode-cmsis-debugger-linux-x64-1.10.1.vsix \
+            --sha256 025db3174cb34b443aa9776a0dfadfea45ffe062f367e16287fe2bc4cee16185 --vscode "$RUNNER_TEMP/vscode.tar.gz"
+      - name: Verify Debian source bundle
+        if: inputs.sources && matrix.engine == 'podman'
+        run: |
+          python3 scripts/collect_debian_sources.py \
+            --image localhost/demo-creator:2 --output "$RUNNER_TEMP/debian-sources"
+          mkdir "$RUNNER_TEMP/debian-sources/demo-creator"
+          cp Containerfile renderer.py recording-probe.js requirements-renderer.txt LICENSE "$RUNNER_TEMP/debian-sources/demo-creator/"
+          tar -cf "$RUNNER_TEMP/debian-sources.tar" -C "$RUNNER_TEMP" debian-sources
+          podman import "$RUNNER_TEMP/debian-sources.tar" localhost/demo-creator-sources:test
